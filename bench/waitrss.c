@@ -1,5 +1,6 @@
 /* Run a command from a small address space so wait4() does not include
-   the Python harness's pre-exec RSS in the measured child peak. */
+   the Python harness's pre-exec RSS in the measured child peak.
+   Writes: elapsed-seconds max-rss-KiB user-cpu-seconds system-cpu-seconds */
 #define _DEFAULT_SOURCE
 #include <errno.h>
 #include <stdio.h>
@@ -50,7 +51,9 @@ int main(int argc, char **argv)
     }
     double elapsed = (double) (end.tv_sec - start.tv_sec)
         + (double) (end.tv_nsec - start.tv_nsec) / 1e9;
-    int written = fprintf(stats, "%.9f %ld\n", elapsed, usage.ru_maxrss);
+    double user = (double) usage.ru_utime.tv_sec + (double) usage.ru_utime.tv_usec / 1e6;
+    double sys = (double) usage.ru_stime.tv_sec + (double) usage.ru_stime.tv_usec / 1e6;
+    int written = fprintf(stats, "%.9f %ld %.6f %.6f\n", elapsed, usage.ru_maxrss, user, sys);
     if (fclose(stats) != 0 || written < 0) {
         perror("writing resource report");
         return 125;

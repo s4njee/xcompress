@@ -108,7 +108,7 @@ def run(launcher, binary, root, source, archive_format, mode, columns):
         raise RuntimeError(f"unexpected progress output for mode {mode}")
     archive_size = archive.stat().st_size
     archive.unlink()
-    elapsed, rss = stats.read_text(encoding="ascii").split()
+    elapsed, rss = stats.read_text(encoding="ascii").split()[:2]
     stats.unlink()
     return float(elapsed), int(rss), first_draw, archive_size
 

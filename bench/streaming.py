@@ -103,7 +103,7 @@ class Sweep:
             if child.returncode:
                 error = child.stderr.decode("utf-8", "replace").strip()
                 raise RuntimeError(f"{command!r} exited {child.returncode}: {error}")
-            elapsed, rss = self.stats.read_text(encoding="ascii").split()
+            elapsed, rss = self.stats.read_text(encoding="ascii").split()[:2]
             seconds.append(float(elapsed))
             peaks.append(int(rss))
             if verify:
