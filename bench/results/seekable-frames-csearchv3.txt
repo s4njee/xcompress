@@ -1,0 +1,29 @@
+# Seekable tar.zst frame sizes: the first 2 GiB (2147483648 bytes) of the csearchv3 tar (GNU tar --sort=name), 32 processors, NVMe scratch.
+# xc rows: xc create --level L out.tar.zst slice.tar with the frame size forced; 'policy' rows use the shipped defaults. zstd rows: zstd -T0 -L, one stream.
+# Run 1 (bash time, seconds):
+# kind level frame_mib bytes seconds
+zstd-T0 3 - 144615703 0.551
+xc-seekable 3 1 164970005 0.708
+xc-seekable 3 2 154524048 0.688
+xc-seekable 3 4 148993484 0.646
+xc-seekable 3 8 146359682 0.688
+xc-seekable 3 16 144976032 1.035
+zstd-T0 19 - 82383427 76.637
+xc-seekable 19 1 120682552 23.979
+xc-seekable 19 2 107460814 24.901
+xc-seekable 19 4 97937969 25.681
+xc-seekable 19 8 91061058 28.447
+xc-seekable 19 16 86650458 33.324
+# Run 2 (waitrss: elapsed s, max RSS KiB, user s, sys s):
+kind level frame_mib bytes elapsed maxrss_kib user sys
+xc 9 8 109985916 2.075882361 574916 18.437304 1.408572
+xc 9 16 107504980 1.464880075 770880 20.560502 1.236843
+xc 9 32 106366510 2.224679972 954524 19.835571 2.232861
+xc 3 16 144976032 1.496896831 201944 3.616247 1.011215
+xc 19 32 84574058 41.531448593 4702504 761.210555 4.976696
+xc 19 64 83521165 46.723764816 4776080 769.250861 5.756396
+zstd-T0 9 - 105488957 1.635467197 519040 15.044513 0.790892
+zstd-T0 19 - 82383427 62.056475910 2010124 660.410054 1.505888
+xc-policy 3 - 144976032 2.507111608 218564 2.315971 0.682007
+xc-policy 9 - 106366510 2.295287968 713436 13.145232 1.340568
+xc-policy 19 - 83521165 64.856229077 1711316 482.440847 1.674700

@@ -15112,7 +15112,7 @@ fn info_describes_every_format() {
     fs::write(root.join("src/sub/b.txt"), b"bee").unwrap();
     for (name, format) in [
         ("x.tar", "tar"),
-        ("x.tar.zst", "tar.zst, solid"),
+        ("x.tar.zst", "tar.zst, seekable (1 frame)"),
         ("x.zip", "ZIP"),
         ("x.7z", "7z, solid"),
     ] {
@@ -15293,5 +15293,77 @@ fn legacy_zip_names_list_and_extract_correctly_in_the_c_locale() {
                 label.as_bytes()
             );
         }
+    }
+}
+
+#[test]
+fn cat_writes_one_member_of_any_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("src/sub")).unwrap();
+    let big: Vec<u8> = (0..6_000_000u32)
+        .flat_map(|n| (n % 977).to_le_bytes())
+        .collect();
+    fs::write(root.join("src/big.bin"), &big).unwrap();
+    fs::write(root.join("src/sub/small.txt"), b"small\n").unwrap();
+    let cache = root.join("cache");
+    let cat = |archive: &str, members: &[&str]| {
+        let mut command = Command::new(XC);
+        command
+            .arg("cat")
+            .arg(archive)
+            .args(members)
+            .env("LC_ALL", "C")
+            .env("XDG_CACHE_HOME", &cache)
+            .current_dir(root);
+        run_command(command, None)
+    };
+    for name in ["x.tar", "x.tar.zst", "x.tar.gz", "x.zip"] {
+        ok(root, XC, &["create", name, "src"], None);
+        // Twice: the second answers from the index cache.
+        for _ in 0..2 {
+            let out = cat(name, &["src/sub/small.txt", "./src/big.bin"]);
+            assert!(
+                out.status.success(),
+                "{name}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(out.stdout.len(), 6 + big.len(), "{name}");
+            assert_eq!(&out.stdout[..6], b"small\n", "{name}");
+            assert!(out.stdout[6..] == big[..], "{name}");
+        }
+        let missing = cat(name, &["src/nothing"]);
+        assert!(!missing.status.success(), "{name}");
+        assert!(
+            String::from_utf8_lossy(&missing.stderr).contains("no member named src/nothing"),
+            "{name}: {}",
+            String::from_utf8_lossy(&missing.stderr)
+        );
+        assert!(!cat(name, &["src/sub"]).status.success(), "{name}");
+    }
+    assert!(cache.join("xc/index").is_dir());
+
+    // The seekable tar.zst is still an ordinary one for zstd and GNU tar.
+    let info = String::from_utf8(ok(root, XC, &["info", "x.tar.zst"], None).stdout).unwrap();
+    assert!(
+        info.contains("Format:       tar.zst, seekable (2 frames)\n"),
+        "{info}"
+    );
+    if present("zstd") {
+        ok(root, "zstd", &["-q", "-t", "x.tar.zst"], None);
+    }
+    if present("tar") && present("zstd") {
+        let listed = ok(root, "tar", &["--zstd", "-tf", "x.tar.zst"], None).stdout;
+        assert_eq!(
+            String::from_utf8(listed).unwrap(),
+            "src/\nsrc/sub/\nsrc/sub/small.txt\nsrc/big.bin\n"
+        );
+        let out = ok(
+            root,
+            "tar",
+            &["--zstd", "-xOf", "x.tar.zst", "src/big.bin"],
+            None,
+        );
+        assert!(out.stdout == big);
     }
 }

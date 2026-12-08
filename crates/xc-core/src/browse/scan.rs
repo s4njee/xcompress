@@ -1,5 +1,6 @@
 //! Reading an archive's list of entries into an index.
 
+use super::framed::{FramedReader, SeekTable};
 use super::source::{Cursor, Source, read_at_most};
 use super::store::{Builder, Store, Time, flag, kind};
 use super::zip;
@@ -60,11 +61,16 @@ pub(super) fn build(
             (Format::Zip, scan_zip(source, &mut builder, progress)?)
         }
         Format::Tar(filter) => {
-            scan_tar(source, filter, &mut builder, progress)?;
+            let frames = match filter {
+                Filter::Zstd => SeekTable::read(&**source)?.map(Arc::new),
+                _ => None,
+            };
+            scan_tar(source, filter, frames.as_ref(), &mut builder, progress)?;
             let facts = Facts {
                 // A compressed tar is one stream: reaching any member
-                // decodes those before it.
-                solid: Some(filter != Filter::None),
+                // decodes those before it. With a seek table, only the
+                // frames that hold it.
+                solid: Some(filter != Filter::None && frames.is_none()),
                 ..Facts::default()
             };
             (detected, facts)
@@ -138,6 +144,7 @@ fn scan_zip(source: &Arc<dyn Source>, builder: &mut Builder, progress: &Progress
 fn scan_tar(
     source: &Arc<dyn Source>,
     filter: Filter,
+    frames: Option<&Arc<SeekTable>>,
     builder: &mut Builder,
     progress: &Progress,
 ) -> Result<()> {
@@ -232,11 +239,16 @@ fn scan_tar(
             builder.comment(&mut record, comment);
         }
         builder.push(record)?;
-        progress.external_input(span.start);
+        progress.external_input(frames.map_or(span.start, |table| table.compressed_at(span.start)));
         Ok(())
     };
     let result = if filter == Filter::None {
         tar_reader::scan_members(input, Some(&seek), &mut add)
+    } else if let Some(table) = frames {
+        // Members' data is skipped, so only frames with headers decode.
+        let decoded = FramedReader::new(source.clone(), table.clone())?;
+        let skip = |reader: &mut FramedReader, to: u64| reader.seek(SeekFrom::Start(to)).map(drop);
+        tar_reader::scan_members(decoded, Some(&skip), &mut add)
     } else {
         // Offsets are then positions in the decoded stream.
         let decoded = filter.reader(progress.reader(input))?;

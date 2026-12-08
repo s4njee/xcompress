@@ -152,6 +152,7 @@ cat backup.tar.zst | xc list -             # tar from stdin
 ### Single files
 
 ```bash
+xc cat backup.tar.zst project/README.md    # one member, without decoding the rest
 xc compress trace.log trace.log.xz         # one stream, no tar wrapper
 xc decompress trace.log.xz trace-copy.log  # codec detected from the bytes
 ```

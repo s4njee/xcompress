@@ -8,6 +8,7 @@ use xc_core::job::{self, Request};
 use xc_core::progress::Progress;
 use xc_core::questions::OnConflict;
 
+mod cat;
 mod info;
 mod progress;
 mod stdout;
@@ -24,6 +25,7 @@ use progress::Mode;
   xc extract backup.tar.zst -C restored/
   xc create - --format tar.gz project/ | xc list -
   xc info backup.zip
+  xc cat backup.tar.zst project/README.md
   xc compress input.log output.log.xz"
 )]
 struct Cli {
@@ -59,6 +61,15 @@ enum Action {
         /// Print JSON, as the engine reports it.
         #[arg(long)]
         json: bool,
+    },
+    /// Write members' contents to standard output. A member of a ZIP, a
+    /// tar, or a tar.zst that xc created is read without decoding the
+    /// members before it.
+    Cat {
+        archive: PathBuf,
+        /// Member names, as `xc list` shows them.
+        #[arg(required = true)]
+        members: Vec<PathBuf>,
     },
     /// Extract into a directory without replacing files by default.
     Extract {
@@ -203,6 +214,7 @@ fn run(cli: Cli) -> Result<()> {
             Some(cli.progress),
         ),
         Action::Info { archive, json } => return info::run(&archive, json),
+        Action::Cat { archive, members } => return cat::run(&archive, &members),
         Action::List { archive } => (
             Request::List(job::List {
                 archive,

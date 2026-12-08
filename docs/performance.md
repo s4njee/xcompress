@@ -83,6 +83,53 @@ sizes. In the 64-to-256 MiB sweep the largest increase was 0.25 MiB.
 `xct --delete -f -` stayed near 3 MiB, and named-volume extraction
 went from 3.08 to 3.15 MiB.
 
+## Seekable tar.zst
+
+`xc create` writes a `.tar.zst` as independent frames with a seek table
+([browsing](browsing.md#seekable-tarzst)). Each frame starts without
+history, which costs ratio, and more so at higher levels with their larger
+windows. The frame size therefore grows with the level, and fewer threads
+compress larger frames, to keep compression memory near 2 GiB:
+
+| Level | Frame | Threads on 32 processors |
+|---|---:|---:|
+| 0–5 | 16 MiB | 32 |
+| 6–12 | 32 MiB | 21 |
+| 13–22 | 64 MiB | 10 |
+
+[The measurements](../bench/results/seekable-frames-csearchv3.txt) compress
+the first 2 GiB of a 12.7 GB source-tree tar on a 32-processor Linux host,
+against one `zstd -T0` stream of the same level:
+
+| Level | Frame | Size against one stream | xc time | `zstd -T0` time | xc peak RSS | `zstd -T0` peak RSS |
+|---|---:|---:|---:|---:|---:|---:|
+| 3 | 4 MiB | +3.0% | | | | |
+| 3 | 16 MiB (default) | +0.25% | 2.5 s | 0.6 s | 213 MiB | |
+| 9 | 16 MiB | +1.9% | | | | |
+| 9 | 32 MiB (default) | +0.8% | 2.3 s | 1.6 s | 697 MiB | 507 MiB |
+| 19 | 16 MiB | +5.2% | | | | |
+| 19 | 32 MiB | +2.7% | | | | |
+| 19 | 64 MiB (default) | +1.4% | 64.9 s | 62.1 s | 1.6 GiB | 1.9 GiB |
+
+xc's times include building the tar around the slice. The slice is unusually
+repetitive (it compresses 14× at level 3). On the whole tree, 1,818,242
+entries written by `xc create` at level 3, the seekable file was 2,925,561,065
+bytes against 2,924,845,973 for one `zstd -3 -T0` stream of the same tar:
+0.02% larger.
+
+Reading the last member of that archive:
+
+| Command | Time |
+|---|---:|
+| `tar --zstd -xOf` | 4.0 s |
+| `xc cat`, first time (builds and caches the index) | 5.1 s |
+| `xc cat`, index cached | 0.22 s |
+
+Most of the cached 0.22 s is loading the 357 MB index cache of 1.8M entries.
+Decoding the member's 16 MiB frame is a small part of it. Building the
+index decodes every frame here, because a tree of small files has a header
+in every frame; the frames are decoded on one thread.
+
 ## Resource limits and test scope
 
 These fixed-entry-count sweeps check whether process memory grows with

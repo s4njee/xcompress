@@ -305,7 +305,7 @@ impl Format {
         progress: &Progress,
     ) -> Result<()> {
         match self {
-            Self::Tar(filter) => filter.encode(
+            Self::Tar(filter) => filter.encode_archive(
                 output,
                 level,
                 |writer| tarball::create(writer, sources, Style::Gnu, progress, None, None),

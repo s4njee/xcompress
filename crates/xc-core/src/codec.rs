@@ -9,6 +9,7 @@ use std::path::Path;
 
 #[cfg(feature = "experimental-bzip3")]
 mod bzip3;
+pub(crate) mod seekable;
 
 const BZIP3_MAGIC: &[u8; 5] = b"BZ3v1";
 pub(crate) const BZIP3_MAX_BLOCK_MIB: u32 = 32;
@@ -175,6 +176,36 @@ impl Filter {
         payload(&mut encoder)?;
         finalizing();
         encoder.finish()?.flush()?;
+        Ok(())
+    }
+
+    /// [`encode`](Self::encode) for a whole tar archive. zstd is written
+    /// in the seekable format: independent frames, compressed on several
+    /// threads, then a seek table that lets a reader decode any member
+    /// without the ones before it. Plain zstd decoders read it as one
+    /// stream.
+    pub(crate) fn encode_archive<W: Write>(
+        self,
+        output: W,
+        level: Option<u32>,
+        payload: impl FnOnce(&mut dyn Write) -> Result<()>,
+        finalizing: impl FnOnce(),
+    ) -> Result<()> {
+        if self != Self::Zstd {
+            return self.encode(output, level, payload, finalizing);
+        }
+        self.check_level(level)?;
+        let level = level.unwrap_or(3);
+        let frame_size = seekable::frame_size_for(level);
+        let mut writer = seekable::Writer::new(
+            output,
+            level as i32,
+            frame_size,
+            seekable::threads_for(frame_size),
+        )?;
+        payload(&mut writer)?;
+        finalizing();
+        writer.finish()?.flush()?;
         Ok(())
     }
 

@@ -18,6 +18,16 @@ xc \- create, inspect, and extract archives with live compression progress
 .I archive
 .YS
 .SY xc
+.B info
+.RB [ \-\-json ]
+.I archive
+.YS
+.SY xc
+.B cat
+.I archive member
+.RI [ member \|...]
+.YS
+.SY xc
 .B compress
 .RI [ options ]
 .I input output
@@ -43,6 +53,20 @@ Creation selects the format from the output suffix unless
 .B \-\-format
 is supplied.
 Listing and extraction detect the format from the input bytes.
+.PP
+A tar.zst is written as independent Zstandard frames of 16 to 64 MiB,
+compressed on several threads, followed by a seek table in the Zstandard
+seekable format.
+Any Zstandard decoder reads it as one stream.
+.B xc cat
+and the engine's browsing use the table to read one member by decoding only
+the frames that hold it.
+.B cat
+writes members to standard output; it keeps an index of each archive in
+.IR $XDG_CACHE_HOME/xc/index ,
+or
+.I ~/.cache/xc/index
+without that variable.
 Use a path of
 .B \-
 for streaming tar or raw compressor input or output.
@@ -140,6 +164,7 @@ Bytes already delivered on stdout cannot be recalled after an error.
 .EX
 xc create backup.tar.zst project/
 xc list backup.tar.zst
+xc cat backup.tar.zst project/README.md
 xc extract backup.tar.zst \-C restored
 xc compress trace.log trace.log.xz
 xc create \- \-\-format tar.gz project/ | xc list \-

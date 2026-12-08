@@ -53,7 +53,11 @@ pub fn render(info: &ArchiveInfo) -> String {
         Some(false) => "",
         None => ", solid or not: unknown",
     };
-    lines.push(("Format", format!("{}{solid}", info.format_name)));
+    let seekable = info
+        .frames
+        .map(|frames| format!(", seekable ({})", plural(frames, "frame", "frames")))
+        .unwrap_or_default();
+    lines.push(("Format", format!("{}{solid}{seekable}", info.format_name)));
     lines.push((
         "Entries",
         format!(

@@ -8,8 +8,12 @@ entries once and keeps it.
 |---|---|
 | ZIP | The central directory at the end of the file, read by xc itself. Member data is not read, except a symlink's target, which ZIP stores as its contents. |
 | tar | Every header. An uncompressed tar seeks over member data. |
+| `.tar.zst` with a seek table | Every header, decoding only the frames that hold one. Members' data is skipped, so a tree of large files opens without decoding most of the archive. |
 | Compressed tar (`.tar.gz` and the rest) | The whole archive, decoded once: a compressed stream has no way to skip ahead. |
 | 7z, RAR | Every header, through libarchive, without reading member data. libarchive skips solid blocks while it lists them. |
+
+`xc create` writes every `.tar.zst` with a seek table; see
+[Seekable tar.zst](#seekable-tarzst) below.
 
 A self-extracting ZIP (an executable with a ZIP appended) opens as a ZIP.
 Split ZIP archives (`.z01`, `.zip.001`) fail with `UnsupportedFormat`.
@@ -146,7 +150,7 @@ JSON.
 | Field | Meaning |
 |---|---|
 | `format`, `format_name` | The format and, for a tar, its compression. `format_name` is for display: `tar.zst`, `ZIP`, `ZIP (self-extracting)`, `7z`, `RAR` or `RAR5`. |
-| `solid` | Members compressed together, so reaching one decodes those before it. Always for a compressed tar, never for ZIP or a plain tar. For 7z and RAR, xc reads it from the archive's headers, which libarchive does not report. `None` when xc cannot tell, such as a 7z whose headers are encrypted. |
+| `solid` | Members compressed together, so reaching one decodes those before it. Always for a compressed tar without a seek table, never for ZIP, a plain tar or a `.tar.zst` with a seek table. For 7z and RAR, xc reads it from the archive's headers, which libarchive does not report. `None` when xc cannot tell, such as a 7z whose headers are encrypted. |
 | `encrypted_entries`, `encrypted_headers` | How many entries have encrypted contents, and whether the list of entries is encrypted too. |
 | `comment` | The archive's comment: ZIP stores one. |
 | `multi_volume` | The archive says it is one volume of several (RAR). |
@@ -156,6 +160,7 @@ JSON.
 | `packed_size` | Their total size inside the archive, where every entry records it (ZIP). |
 | `archive_size`, `ratio` | The archive file's size, and that divided by `unpacked_size`. |
 | `creator` | The system and program version, where the archive records them, such as `Unix, ZIP 3.0`. |
+| `frames` | For a `.tar.zst` with a seek table, its number of independent frames. `xc info` shows `tar.zst, seekable (N frames)`. |
 
 For 7z, xc reads the header block itself. Unless it is encrypted, it is
 usually compressed with LZMA or LZMA2, which xc decodes. A header larger
@@ -264,6 +269,7 @@ job reading it is cancelled. A hard link reads the entry it links to.
 |---|---|
 | ZIP | Straight from its local header. Nothing before it is read. Deflate, bzip2, LZMA, xz and Zstandard are decoded by xc. Other methods, such as Deflate64 and PPMd, go through libarchive. |
 | tar | An uncompressed tar reads a member straight from its data. Nothing before it is read. A sparse member is read from its headers. |
+| `.tar.zst` with a seek table | Only the frames that hold the member are decoded. Nothing before its first frame is read. |
 | Compressed tar | The stream is decoded from its start, up to the member. |
 | 7z, RAR | Through libarchive. In a solid archive, the members before it in the same block are decoded too. |
 
@@ -283,6 +289,8 @@ is stored:
 
 - **Stored as it is** (`is_direct()`): it seeks anywhere with one
   positioned read.
+- **In a `.tar.zst` with a seek table** (`seeks_anywhere()`): it seeks
+  anywhere, decoding the one frame it lands in.
 - **Decoded**: it seeks only forward, decoding what it skips. A seek
   backwards fails with `Unsupported`.
 
@@ -303,7 +311,34 @@ GUI can warn first:
 |---|---|---|
 | `Direct` | A stored ZIP member, or a member of an uncompressed tar | One positioned read, and it seeks |
 | `Decoded { packed }` | A compressed ZIP member, or a sparse tar member | Its own `packed` bytes, decoded |
+| `Framed { frames, decoded }` | A member of a `.tar.zst` with a seek table | Its `frames` frames, `decoded` bytes in all, and it seeks |
 | `AfterOthers { before, exact }` | A member of a compressed tar, a 7z or a RAR | `before` bytes of other contents are decoded first. The figure is exact for a tar. For 7z and RAR it is an upper bound: the sum of the files before the member, since libarchive does not report where a solid block starts. |
+
+### Seekable tar.zst
+
+`xc create` and `Convert` write a `.tar.zst` as independent zstd frames,
+each of 16 to 64 MiB of tar depending on the level, with zstd's content
+checksum, and end it with a seek table in the
+[zstd seekable format](https://github.com/facebook/zstd/blob/dev/contrib/seekable_format/zstd_seekable_compression_format.md).
+The table is a skippable frame, so `zstd -d`, `tar --zstd` and every other
+zstd decoder read the file as one ordinary stream. The frames are
+compressed on several threads, fewer for larger frames; the output is the
+same for any number of threads. [Performance](performance.md#seekable-tarzst)
+has the frame sizes and what they cost.
+
+When an index opens a `.tar.zst`, it looks for the table at the end of the
+file, its own or one that `t2sz` or zstd's contrib tools wrote. It uses
+the table only if it describes the file exactly: frames from the start of
+the file up to the table, each listed with sizes that add up. Otherwise it
+reads the archive as one stream. A frame that is not the size the table
+says, or that does not decode to the size it says, fails the read with
+`Corrupt`. Each frame's checksum is checked as it is decoded.
+
+`xc cat archive member…` writes members to standard output through the
+index and its cache, so it reads one member of a seekable `.tar.zst`, a ZIP
+or a plain tar without decoding the others. A unit test in `browse.rs`
+creates an 18 MiB `.tar.zst` in 4 MiB frames and checks that opening it skips the frames
+without headers, and that reading a member decodes only its own frames.
 
 ### Temporary copies
 

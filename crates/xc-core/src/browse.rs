@@ -22,6 +22,7 @@
 
 mod cache;
 mod encoding;
+mod framed;
 mod nested;
 mod probe;
 mod read;
@@ -101,6 +102,11 @@ pub struct ArchiveInfo {
     pub ratio: Option<f64>,
     /// The program or system that made the archive, where it says.
     pub creator: Option<String>,
+    /// For a `.tar.zst` with a seek table, its number of independent
+    /// frames: any member is read by decoding only the frames that hold
+    /// it. None for anything else.
+    #[serde(default)]
+    pub frames: Option<u64>,
 }
 
 /// The encoding of a ZIP file's names that are not marked UTF-8, guessed
@@ -156,6 +162,15 @@ pub enum Access {
     Decoded {
         /// The bytes of its data in the archive, when known.
         packed: Option<u64>,
+    },
+    /// Decoded from the frames that hold it, and nothing before them: a
+    /// member of a `.tar.zst` with a seek table, as `xc create` writes
+    /// them. It seeks anywhere, decoding at most one frame per seek.
+    Framed {
+        /// How many frames hold its contents.
+        frames: u32,
+        /// The decoded size of those frames: what reading all of it costs.
+        decoded: u64,
     },
     /// Reached by decoding what comes before it: a member of a compressed
     /// tar, or of a 7z or RAR, which may be solid.
@@ -436,6 +451,8 @@ pub struct ArchiveIndex {
     cached: bool,
     /// Built on first use.
     tree: OnceLock<tree::Tree>,
+    /// A `.tar.zst`'s seek table, when it has one.
+    frames: Option<Arc<framed::SeekTable>>,
     /// For 7z and RAR, the bytes of file contents before each entry, built
     /// on first use.
     before: OnceLock<Vec<u64>>,
@@ -526,9 +543,18 @@ impl ArchiveIndex {
         facts: Facts,
     ) -> Self {
         let guessed = guess_encoding(&store);
+        // Read again for a cached index; it is a few small reads.
+        let frames = match format {
+            Format::Tar(Filter::Zstd) => framed::SeekTable::read(&*source)
+                .ok()
+                .flatten()
+                .map(Arc::new),
+            _ => None,
+        };
         Self {
             path,
             format,
+            frames,
             source,
             store,
             facts,
@@ -607,6 +633,7 @@ impl ArchiveIndex {
             archive_size: self.source.len(),
             ratio: None,
             creator: self.facts.creator.clone(),
+            frames: self.frames.as_ref().map(|table| table.frames() as u64),
         };
         for record in &self.store.records {
             info.encrypted_entries += u64::from(record.has(flag::ENCRYPTED));
@@ -692,7 +719,14 @@ impl ArchiveIndex {
     pub fn read(&self, id: EntryId) -> Result<MemberReader> {
         let (id, record) = self.contents_of(id)?;
         self.source.check()?;
-        read::open(&self.source, self.format, id.0, record).map_err(|error| {
+        read::open(
+            &self.source,
+            self.format,
+            self.frames.as_ref(),
+            id.0,
+            record,
+        )
+        .map_err(|error| {
             error.in_archive(&self.path).at_member(Path::new(
                 &String::from_utf8_lossy(self.store.name(record)).into_owned(),
             ))
@@ -712,6 +746,21 @@ impl ArchiveIndex {
                 packed: record.has(flag::PACKED).then_some(record.packed),
             },
             Format::Tar(Filter::None) => Access::Decoded { packed: None },
+            Format::Tar(_) if self.frames.is_some() => {
+                let table = self.frames.as_ref().expect("checked above");
+                // A sparse member's data is stored packed after its
+                // headers; its logical size bounds what it spans.
+                let start = if record.has(flag::SPARSE) {
+                    record.header
+                } else {
+                    record.data
+                };
+                let (frames, decoded) = table.span(start, record.size);
+                Access::Framed {
+                    frames: frames.len() as u32,
+                    decoded,
+                }
+            }
             Format::Tar(_) => Access::AfterOthers {
                 before: record.header,
                 exact: true,
@@ -1055,7 +1104,7 @@ mod tests {
             let id = 35;
             let record = store.records[id];
             let mut contents = Vec::new();
-            read::open(&source, format, id as u32, &record)
+            read::open(&source, format, None, id as u32, &record)
                 .unwrap()
                 .read_to_end(&mut contents)
                 .unwrap();
@@ -1112,6 +1161,7 @@ mod tests {
             let index = ArchiveIndex {
                 path: out.clone(),
                 format,
+                frames: None,
                 source,
                 store,
                 facts,
@@ -1163,5 +1213,116 @@ mod tests {
             let reads = recording.take();
             assert_eq!(reads.len(), 1, "{format:?}: {reads:?}");
         }
+    }
+
+    /// A `.tar.zst` that xc writes has a seek table, so a member is read
+    /// by decoding only the frames that hold it, and opening it decodes
+    /// only frames that hold headers.
+    #[test]
+    fn a_seekable_tar_zst_reads_a_member_from_its_own_frames() {
+        use std::io::{Seek, SeekFrom};
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut contents = Vec::new();
+        let mut roots = Vec::new();
+        for name in ["first", "second"] {
+            // 9 MiB of text from a small vocabulary: compressible, but not
+            // to nothing.
+            let mut data = Vec::with_capacity(9 << 20);
+            while data.len() < 9 << 20 {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                data.extend_from_slice(format!("{} ", state % 5000).as_bytes());
+            }
+            data.truncate(9 << 20);
+            std::fs::write(dir.path().join(name), &data).unwrap();
+            roots.push((dir.path().join(name), PathBuf::from(name)));
+            contents.push(data);
+        }
+        let out = dir.path().join("out.tar.zst");
+        crate::codec::seekable::TEST_FRAME_SIZE.with(|size| size.set(Some(4 << 20)));
+        Format::Tar(Filter::Zstd)
+            .create(
+                crate::Sink::File(&out),
+                None,
+                roots,
+                false,
+                &Progress::default(),
+            )
+            .unwrap();
+        let bytes = std::fs::read(&out).unwrap();
+        // Plain zstd reads it as one stream.
+        let plain = zstd::decode_all(&bytes[..]).unwrap();
+
+        let recording = Recording::new(bytes);
+        let source: Arc<dyn Source> = recording.clone();
+        let index = ArchiveIndex::scan(out.clone(), source, &Progress::default()).unwrap();
+        let table = index.frames.clone().expect("a seek table");
+        assert_eq!(table.frames(), 5, "18 MiB and headers in 4 MiB frames");
+        assert_eq!(table.decoded_len(), plain.len() as u64);
+        let info = index.info();
+        assert_eq!(info.frames, Some(5));
+        assert_eq!(info.solid, Some(false));
+        // Headers are at 0, 9 MiB and 18 MiB, in frames 0, 2 and 4: the
+        // scan read nothing of frames 1 and 3.
+        let reads = recording.take();
+        for frame in [1u64, 3] {
+            let from = table.compressed_at(frame * (4 << 20));
+            let to = table.compressed_at((frame + 1) * (4 << 20));
+            assert!(
+                reads
+                    .iter()
+                    .all(|&(offset, n)| offset + n as u64 <= from || offset >= to),
+                "the scan read frame {frame} ({from}..{to}): {reads:?}"
+            );
+        }
+
+        let second = index
+            .entries()
+            .find(|entry| entry.name == "second")
+            .unwrap()
+            .id;
+        let record = index.store.records[second.0 as usize];
+        let Access::Framed { frames, decoded } = index.access(second).unwrap() else {
+            panic!("{:?}", index.access(second));
+        };
+        assert_eq!(frames, 3);
+        // Frames 2 to 4; the last is short.
+        assert_eq!(decoded, table.decoded_len() - (8 << 20));
+
+        recording.take();
+        let before = table.decodes();
+        let mut reader = index.read(second).unwrap();
+        assert!(reader.seeks_anywhere() && !reader.is_direct());
+        let mut all = Vec::new();
+        reader.read_to_end(&mut all).unwrap();
+        assert_eq!(all, contents[1]);
+        assert_eq!(table.decodes() - before, 3);
+        let (first_frame, _) = table.span(record.data, record.size);
+        let start = table.compressed_at(record.data);
+        assert_eq!(first_frame.start, 2);
+        let reads = recording.take();
+        assert!(
+            reads.iter().all(|&(offset, _)| offset >= start),
+            "reads {reads:?} start before frame 2 at {start}"
+        );
+
+        // Back to the start, then the last bytes: one frame each.
+        let before = table.decodes();
+        let mut eight = [0u8; 8];
+        reader.seek(SeekFrom::Start(0)).unwrap();
+        reader.read_exact(&mut eight).unwrap();
+        assert_eq!(eight, contents[1][..8]);
+        reader.seek(SeekFrom::End(-8)).unwrap();
+        reader.read_exact(&mut eight).unwrap();
+        assert_eq!(eight, contents[1][(9 << 20) - 8..]);
+        assert_eq!(table.decodes() - before, 2);
+
+        // The whole member through the CRC-checked path, from the start.
+        let mut again = index.read(second).unwrap();
+        let mut whole = Vec::new();
+        again.read_to_end(&mut whole).unwrap();
+        assert_eq!(whole.len(), 9 << 20);
     }
 }

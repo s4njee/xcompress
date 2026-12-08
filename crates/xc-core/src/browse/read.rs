@@ -1,5 +1,6 @@
 //! Reading one member's contents out of an indexed archive.
 
+use super::framed::{FramedReader, SeekTable, Window};
 use super::source::{Cursor, Source};
 use super::store::{Record, flag};
 use super::zip;
@@ -20,12 +21,15 @@ use std::thread;
 /// them is cancelled ([`crate::cancel`]).
 ///
 /// It seeks. A member the archive stores as it is ([`Access::Direct`])
-/// seeks anywhere at the cost of one positioned read. Any other member
+/// seeks anywhere at the cost of one positioned read, and a member of a
+/// `.tar.zst` with a seek table ([`Access::Framed`]) at the cost of
+/// decoding one frame. Any other member
 /// is decoded as it is read, so it seeks forward only, by decoding and
 /// discarding; seeking back fails with [`io::ErrorKind::Unsupported`].
 /// The CRC-32 is checked only when a read runs from the start to the end.
 ///
 /// [`Access::Direct`]: super::Access::Direct
+/// [`Access::Framed`]: super::Access::Framed
 pub struct MemberReader {
     inner: Inner,
 }
@@ -33,6 +37,8 @@ pub struct MemberReader {
 enum Inner {
     /// Stored bytes, read straight from the archive.
     Direct(zip::Checked<Cursor>),
+    /// Decoded from the frames of a seekable `.tar.zst` that hold it.
+    Framed(zip::Checked<Window>),
     /// Decoded here, or on a producer thread that stops when this is
     /// dropped.
     Decoded(zip::Checked<Box<dyn Read + Send>>),
@@ -42,6 +48,7 @@ impl std::fmt::Debug for MemberReader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let how = match self.inner {
             Inner::Direct(_) => "direct",
+            Inner::Framed(_) => "framed",
             Inner::Decoded(_) => "decoded",
         };
         f.debug_struct("MemberReader").field("read", &how).finish()
@@ -52,22 +59,30 @@ impl Read for MemberReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match &mut self.inner {
             Inner::Direct(reader) => reader.read(buf),
+            Inner::Framed(reader) => reader.read(buf),
             Inner::Decoded(reader) => reader.read(buf),
         }
     }
 }
 
 impl MemberReader {
-    /// Whether it seeks anywhere cheaply, rather than only forward by
-    /// decoding.
+    /// Whether it is stored as it is, and so seeks anywhere for the cost
+    /// of a positioned read.
     pub fn is_direct(&self) -> bool {
         matches!(self.inner, Inner::Direct(_))
+    }
+
+    /// Whether it seeks backwards as well as forwards: a member stored as
+    /// it is, or in a `.tar.zst` with a seek table.
+    pub fn seeks_anywhere(&self) -> bool {
+        matches!(self.inner, Inner::Direct(_) | Inner::Framed(_))
     }
 
     /// The member's size.
     pub fn size(&self) -> u64 {
         match &self.inner {
             Inner::Direct(reader) => reader.size(),
+            Inner::Framed(reader) => reader.size(),
             Inner::Decoded(reader) => reader.size(),
         }
     }
@@ -77,6 +92,7 @@ impl Seek for MemberReader {
     fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
         let (position, size) = match &self.inner {
             Inner::Direct(reader) => (reader.position(), reader.size()),
+            Inner::Framed(reader) => (reader.position(), reader.size()),
             Inner::Decoded(reader) => (reader.position(), reader.size()),
         };
         let target = match to {
@@ -87,6 +103,7 @@ impl Seek for MemberReader {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "seek before the start"))?;
         match &mut self.inner {
             Inner::Direct(reader) => reader.seek_to(target),
+            Inner::Framed(reader) => reader.seek_to(target),
             Inner::Decoded(reader) => {
                 if target < position {
                     return Err(io::Error::new(
@@ -244,6 +261,7 @@ pub(crate) fn direct_start(
 pub(crate) fn open(
     source: &Arc<dyn Source>,
     format: Format,
+    frames: Option<&Arc<SeekTable>>,
     id: u32,
     record: &Record,
 ) -> Result<MemberReader> {
@@ -261,7 +279,15 @@ pub(crate) fn open(
             "this member is encrypted; reading encrypted members is not supported yet",
         ));
     }
+    if let (Format::Tar(_), Some(table), false) = (format, frames, record.has(flag::SPARSE)) {
+        let decoded = FramedReader::new(source, table.clone())?;
+        let window = Window::new(decoded, record.data, record.size);
+        return Ok(MemberReader {
+            inner: Inner::Framed(zip::Checked::new(window, record)),
+        });
+    }
     let record = *record;
+    let frames = frames.cloned();
     let produce: Producer = match format {
         Format::Zip => {
             let mut input = BufReader::with_capacity(
@@ -276,7 +302,9 @@ pub(crate) fn open(
             }
             Box::new(move |out| native(&*source, Container::Zip, id, out))
         }
-        Format::Tar(filter) => Box::new(move |out| tar_member(&source, filter, &record, out)),
+        Format::Tar(filter) => {
+            Box::new(move |out| tar_member(&source, filter, frames.as_ref(), &record, out))
+        }
         Format::SevenZip => Box::new(move |out| native(&*source, Container::SevenZip, id, out)),
         Format::Rar => Box::new(move |out| native(&*source, Container::Rar, id, out)),
     };
@@ -291,6 +319,7 @@ pub(crate) fn open(
 fn tar_member(
     source: &Arc<dyn Source>,
     filter: Filter,
+    frames: Option<&Arc<SeekTable>>,
     record: &Record,
     out: &mut dyn io::Write,
 ) -> Result<()> {
@@ -301,6 +330,11 @@ fn tar_member(
     if filter == Filter::None {
         let start = Cursor::new(source.clone(), record.header, source.len());
         return tar_reader::read_member(BufReader::with_capacity(64 * 1024, start), read);
+    }
+    if let Some(table) = frames {
+        let mut decoded = FramedReader::new(source.clone(), table.clone())?;
+        decoded.seek(SeekFrom::Start(record.header))?;
+        return tar_reader::read_member(decoded, read);
     }
     let mut decoded = filter.reader(BufReader::with_capacity(
         64 * 1024,
