@@ -7,6 +7,7 @@ use crate::error::{Context, Result, fail, require};
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, Metadata, OpenOptions};
 use filetime::{FileTime, set_file_handle_times};
+use std::collections::HashSet;
 use std::ffi::{CString, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -41,8 +42,8 @@ fn check_symlink(path: &Path, target: &Path) -> Result<()> {
 pub struct Extractor {
     root: Destination,
     policy: ExtractPolicy,
-    directories: Vec<DirectoryRestore>,
-    implicit_dirs: std::collections::HashSet<PathBuf>,
+    directories: DirectoryQueue,
+    implicit_dirs: HashSet<PathBuf>,
     links: Vec<(PathBuf, PathBuf)>,
 }
 
@@ -294,6 +295,57 @@ struct DirectoryRestore {
     restore: Restore,
 }
 
+/// Directories whose metadata is restored once their contents are written,
+/// in the order they were queued. `paths` mirrors the queued paths so that
+/// queueing or unlinking a directory scans the queue only when that path is
+/// really in it: a scan per new directory made extracting a tree with many
+/// directories quadratic (472k directories took over an hour).
+#[derive(Default)]
+struct DirectoryQueue {
+    queue: Vec<DirectoryRestore>,
+    paths: HashSet<PathBuf>,
+}
+
+impl DirectoryQueue {
+    /// Queue a directory, replacing an earlier entry for the same path.
+    fn push(&mut self, directory: DirectoryRestore) {
+        if !self.paths.insert(directory.path.clone()) {
+            self.queue.retain(|queued| queued.path != directory.path);
+        }
+        self.queue.push(directory);
+    }
+
+    /// Drop `path`, and with `recursive` everything beneath it.
+    fn remove(&mut self, path: &Path, recursive: bool) {
+        if recursive {
+            self.queue.retain(|queued| !queued.path.starts_with(path));
+            self.paths.retain(|queued| !queued.starts_with(path));
+        } else if self.paths.remove(path) {
+            self.queue.retain(|queued| queued.path != path);
+        }
+    }
+
+    fn take(&mut self) -> Vec<DirectoryRestore> {
+        self.paths.clear();
+        std::mem::take(&mut self.queue)
+    }
+
+    /// Remove and return, in queue order, the directories `apply` selects.
+    fn take_where(
+        &mut self,
+        mut apply: impl FnMut(&DirectoryRestore) -> bool,
+    ) -> Vec<DirectoryRestore> {
+        let (taken, keep) = std::mem::take(&mut self.queue)
+            .into_iter()
+            .partition::<Vec<_>, _>(|queued| apply(queued));
+        for queued in &taken {
+            self.paths.remove(&queued.path);
+        }
+        self.queue = keep;
+        taken
+    }
+}
+
 #[derive(Default)]
 pub struct Restore {
     pub owner: Option<(u32, u32)>,
@@ -353,7 +405,7 @@ impl Extractor {
         }
         let mut root = Dir::open_ambient_dir(&ambient, ambient_authority())
             .with_context(|| format!("opening extraction directory {}", ambient.display()))?;
-        let mut implicit_dirs = std::collections::HashSet::new();
+        let mut implicit_dirs = HashSet::new();
         if let Some(top) = policy.top_level.as_ref().filter(|_| external_top.is_none()) {
             let mut created_top = false;
             for segment in top.iter() {
@@ -390,7 +442,7 @@ impl Extractor {
         Ok(Self {
             root,
             policy,
-            directories: Vec::new(),
+            directories: DirectoryQueue::default(),
             implicit_dirs,
             links: Vec::new(),
         })
@@ -463,9 +515,7 @@ impl Extractor {
             Ok(()) => {
                 self.links
                     .retain(|(dest, _)| dest != path && !(recursive && dest.starts_with(path)));
-                self.directories.retain(|queued| {
-                    queued.path != path && !(recursive && queued.path.starts_with(path))
-                });
+                self.directories.remove(path, recursive);
                 self.implicit_dirs
                     .retain(|dir| dir != path && !(recursive && dir.starts_with(path)));
                 Ok(())
@@ -805,7 +855,6 @@ impl Extractor {
             "Cannot open directory",
         )?;
         let metadata = file.metadata()?;
-        self.directories.retain(|queued| queued.path != path);
         self.directories.push(DirectoryRestore {
             path: path.to_owned(),
             device: metadata.dev(),
@@ -818,19 +867,16 @@ impl Extractor {
 
     fn restore_directories(&mut self, before: Option<&Path>) -> Result<()> {
         let all = match before {
-            None => std::mem::take(&mut self.directories),
+            None => self.directories.take(),
             Some(path) => {
-                let (apply, keep) = std::mem::take(&mut self.directories)
-                    .into_iter()
-                    .partition::<Vec<_>, _>(|queued| {
-                        (queued.path == path
-                            || queued.path != Path::new(".") && !path.starts_with(&queued.path))
-                            && !self.links.iter().any(|(dest, _)| {
-                                queued.path == Path::new(".") || dest.starts_with(&queued.path)
-                            })
-                    });
-                self.directories = keep;
-                apply
+                let links = &self.links;
+                self.directories.take_where(|queued| {
+                    (queued.path == path
+                        || queued.path != Path::new(".") && !path.starts_with(&queued.path))
+                        && !links.iter().any(|(dest, _)| {
+                            queued.path == Path::new(".") || dest.starts_with(&queued.path)
+                        })
+                })
             }
         };
         let mut all = all;
@@ -1048,4 +1094,83 @@ fn open_directory(root: &Dir, path: &Path) -> io::Result<File> {
     );
     root.open_with(path, &options)
         .map(cap_std::fs::File::into_std)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn directory(path: &str, inode: u64) -> DirectoryRestore {
+        DirectoryRestore {
+            path: PathBuf::from(path),
+            device: 0,
+            inode,
+            entry: Entry {
+                path: PathBuf::from(path),
+                kind: Kind::Directory,
+                size: 0,
+                mode: 0o755,
+                mtime: None,
+            },
+            restore: Restore::default(),
+        }
+    }
+
+    fn queued(queue: &DirectoryQueue) -> Vec<(&str, u64)> {
+        let listed = queue
+            .queue
+            .iter()
+            .map(|dir| (dir.path.to_str().unwrap(), dir.inode))
+            .collect::<Vec<_>>();
+        let mut paths = queue
+            .paths
+            .iter()
+            .map(|p| p.to_str().unwrap())
+            .collect::<Vec<_>>();
+        let mut expected = listed.iter().map(|(path, _)| *path).collect::<Vec<_>>();
+        paths.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(paths, expected, "the path set must mirror the queue");
+        listed
+    }
+
+    #[test]
+    fn directory_queue_replaces_requeued_paths() {
+        let mut queue = DirectoryQueue::default();
+        queue.push(directory("a", 1));
+        queue.push(directory("a/b", 2));
+        queue.push(directory("a", 3));
+        assert_eq!(queued(&queue), [("a/b", 2), ("a", 3)]);
+    }
+
+    #[test]
+    fn directory_queue_removes_one_path_or_a_subtree() {
+        let mut queue = DirectoryQueue::default();
+        for (index, path) in ["a", "a/b", "a/b/c", "ab", "d"].into_iter().enumerate() {
+            queue.push(directory(path, index as u64));
+        }
+        queue.remove(Path::new("missing"), false);
+        queue.remove(Path::new("d"), false);
+        assert_eq!(
+            queued(&queue),
+            [("a", 0), ("a/b", 1), ("a/b/c", 2), ("ab", 3)]
+        );
+        queue.remove(Path::new("a/b"), true);
+        assert_eq!(queued(&queue), [("a", 0), ("ab", 3)]);
+    }
+
+    #[test]
+    fn directory_queue_takes_selected_directories_in_order() {
+        let mut queue = DirectoryQueue::default();
+        for (index, path) in ["a", "b", "a/c", "d"].into_iter().enumerate() {
+            queue.push(directory(path, index as u64));
+        }
+        let taken = queue.take_where(|dir| !dir.path.starts_with("a"));
+        let taken = taken.iter().map(|dir| dir.inode).collect::<Vec<_>>();
+        assert_eq!(taken, [1, 3]);
+        assert_eq!(queued(&queue), [("a", 0), ("a/c", 2)]);
+        queue.push(directory("b", 4));
+        assert_eq!(queue.take().len(), 3);
+        assert!(queued(&queue).is_empty());
+    }
 }
