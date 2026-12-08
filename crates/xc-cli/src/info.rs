@@ -1,7 +1,8 @@
 //! `xc info`: facts about a whole archive (backlog BRW-5).
 
 use crate::stdout;
-use std::io::Write;
+use crate::theme::{Role, Theme};
+use std::io::{IsTerminal, Write};
 use std::path::Path;
 use xc_core::Result;
 use xc_core::browse::{ArchiveIndex, ArchiveInfo};
@@ -13,10 +14,30 @@ pub fn run(archive: &Path, json: bool) -> Result<()> {
         serde_json::to_writer_pretty(&mut out, &info).map_err(std::io::Error::from)?;
         writeln!(out)?;
     } else {
-        out.write_all(render(&info).as_bytes())?;
+        let theme = Theme::detect(std::io::stdout().is_terminal());
+        out.write_all(paint(&render(&info), &theme).as_bytes())?;
     }
     out.flush()?;
     Ok(())
+}
+
+/// `report` with its labels muted.
+fn paint(report: &str, theme: &Theme) -> String {
+    report
+        .lines()
+        .map(|line| match line.split_once(": ") {
+            Some((label, value)) if !line.starts_with(' ') => {
+                let spaces = value.len() - value.trim_start().len();
+                format!(
+                    "{}{}{}\n",
+                    theme.paint(Role::Muted, &format!("{label}:")),
+                    " ".repeat(spaces + 1),
+                    value.trim_start()
+                )
+            }
+            _ => format!("{line}\n"),
+        })
+        .collect()
 }
 
 /// A byte count, exact and then in binary units.

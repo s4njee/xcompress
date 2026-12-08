@@ -1,17 +1,26 @@
-//! Terminal rendering of the engine's progress reports: live File and Total
-//! rows on a terminal, periodic log lines otherwise, and a final summary.
+//! Terminal rendering of the engine's progress reports, in the manner of
+//! later pip: a header naming the job, a spinner row for the current
+//! entry, and a heavy-line bar for the total, crimson while it runs. When
+//! the job ends, the bar stays, filled and green, above a summary. Not on
+//! a terminal, it prints a pair of log lines now and then instead.
 
-use console::{Term, measure_text_width, style, truncate_str};
+use crate::theme::{Role, Theme};
+use console::{Term, measure_text_width, truncate_str};
 use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
 use std::io::{self, IsTerminal, Write};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use xc_core::progress::{Event, Meter, Observer, Phase, Progress};
 
-const LABEL: usize = 6; // "File  " or "Total "
-const MIN_BAR: usize = 12;
 const FRAME: Duration = Duration::from_millis(80);
 const LOG_INTERVAL: Duration = Duration::from_millis(750);
+/// The bar's widest and narrowest; pip's is 40.
+const MAX_BAR: usize = 40;
+const MIN_BAR: usize = 10;
+/// The total row starts under the entry's name.
+const INDENT: &str = "    ";
+/// Columns that a log line's entry and total rows may use.
+const LOG_WIDTH: usize = 100;
 
 #[derive(Clone, Copy, Debug, Default, clap::ValueEnum)]
 pub enum Mode {
@@ -21,82 +30,50 @@ pub enum Mode {
     Never,
 }
 
-/// Renders progress on standard error. Dropping the last handle clears the bars.
+/// What the job is, for its header and summary.
+pub struct Job {
+    /// Shown while it runs, such as "Creating".
+    pub doing: &'static str,
+    /// Shown when it is done, such as "Created".
+    pub done: &'static str,
+    /// What it writes: a path, or "standard output".
+    pub target: String,
+    /// Where it reads from, shown after the target.
+    pub from: Option<String>,
+}
+
+/// Renders progress on standard error. Dropping the last handle clears the
+/// live rows.
 struct Terminal(Mutex<State>);
 
 struct Bars {
     terminal: Term,
     multi: MultiProgress,
-    file: ProgressBar,
+    entry: ProgressBar,
     total: ProgressBar,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Layout {
-    Text,
-    Indeterminate,
-    Bar,
-}
-
-struct Row {
-    message: String,
-    layout: Layout,
-    done: u64,
-    expected: Option<u64>,
-}
-
-impl Row {
-    fn text(message: String) -> Self {
-        Self {
-            message,
-            layout: Layout::Text,
-            done: 0,
-            expected: None,
-        }
-    }
-
-    fn render(self, label: &str, width: usize) -> String {
-        match self.layout {
-            Layout::Bar => {
-                let cells = width.saturating_sub(3 + measure_text_width(&self.message));
-                let len = self.expected.unwrap_or(0);
-                let filled = if len == 0 {
-                    0
-                } else {
-                    (u128::from(self.done) * cells as u128 / u128::from(len)).min(cells as u128)
-                        as usize
-                };
-                let in_progress = style("█".repeat(filled)).cyan().for_stderr();
-                let remaining = style("░".repeat(cells - filled)).blue().for_stderr();
-                format!("{label}[{in_progress}{remaining}] {}", self.message)
-            }
-            Layout::Indeterminate => format!("{label}· {}", self.message),
-            Layout::Text => format!("{label}{}", self.message),
-        }
-    }
 }
 
 impl Bars {
     fn new(terminal: Term) -> Self {
         let multi = MultiProgress::with_draw_target(ProgressDrawTarget::stderr_with_hz(15));
-        let file = multi.add(ProgressBar::new_spinner());
+        let entry = multi.add(ProgressBar::new_spinner());
         let total = multi.add(ProgressBar::new_spinner());
-        // A single pre-sized message per row avoids rendering half-updated
-        // width/style pairs during a redraw, especially on a narrow terminal.
-        for bar in [&file, &total] {
+        // Each row is one pre-sized message, so a redraw never shows half
+        // of an update, even on a narrow terminal.
+        for bar in [&entry, &total] {
             bar.set_style(ProgressStyle::with_template("{msg}").expect("static progress style"));
         }
         Self {
             terminal,
             multi,
-            file,
+            entry,
             total,
         }
     }
 
-    fn draw(&self, file: Row, total: Row, width: usize, force: bool) {
-        self.file.set_message(file.render("File  ", width));
-        self.total.set_message(total.render("Total ", width));
+    fn draw(&self, entry: String, total: String, force: bool) {
+        self.entry.set_message(entry);
+        self.total.set_message(total);
         if force {
             self.total.force_draw();
         }
@@ -112,6 +89,8 @@ struct State {
     bars: Option<Bars>,
     meter: Meter,
     drawn_at: Instant,
+    theme: Theme,
+    job: Job,
 }
 
 impl Drop for State {
@@ -120,24 +99,43 @@ impl Drop for State {
     }
 }
 
-/// Start rendering progress on standard error, as `mode` and the terminal allow.
-/// Returns an inactive handle when nothing should be shown.
-pub fn terminal(mode: Mode) -> Progress {
+/// Start rendering progress for `job` on standard error, as `mode` and the
+/// terminal allow. Returns an inactive handle when nothing should be shown.
+pub fn terminal(mode: Mode, job: Job) -> Progress {
     let tty = io::stderr().is_terminal();
     if matches!(mode, Mode::Never) || matches!(mode, Mode::Auto) && !tty {
         return Progress::default();
     }
-    let terminal = Term::stderr();
-    let bars = (tty && std::env::var_os("TERM").is_none_or(|term| term != "dumb"))
-        .then(|| Bars::new(terminal));
+    let live = tty && std::env::var_os("TERM").is_none_or(|term| term != "dumb");
+    let bars = live.then(|| Bars::new(Term::stderr()));
+    let theme = if live {
+        Theme::detect(true)
+    } else {
+        Theme::plain()
+    };
+    let _ = writeln!(io::stderr().lock(), "{}", header(&job, &theme));
     let now = Instant::now();
     let mut state = State {
         bars,
         meter: Meter::new(now),
         drawn_at: now,
+        theme,
+        job,
     };
     state.draw(true);
     Progress::new(Arc::new(Terminal(Mutex::new(state))))
+}
+
+/// "Creating backup.tar.zst from project/".
+fn header(job: &Job, theme: &Theme) -> String {
+    let from = job.from.as_ref().map_or_else(String::new, |from| {
+        format!(" {} {from}", theme.paint(Role::Muted, "from"))
+    });
+    format!(
+        "{} {}{from}",
+        theme.bold(Role::Accent, job.doing),
+        job.target
+    )
 }
 
 impl Terminal {
@@ -176,44 +174,65 @@ impl Observer for Terminal {
 
 impl State {
     fn summary(&mut self) {
+        let now = Instant::now();
         let meter = &self.meter;
-        let rate = meter.average_rate(Instant::now());
-        let summary = format!(
-            "{} in → {} out  {}  ratio {}",
-            amount(meter.input),
-            amount(meter.output),
-            rate_text(rate, false),
-            ratio(meter.input, meter.output),
-        );
-        let width = self.bars.as_ref().map(|bars| columns(&bars.terminal));
+        let theme = self.theme;
+        let rate = meter.average_rate(now);
+        let elapsed = now.duration_since(meter.started);
         let (input, output) = (meter.input, meter.output);
+        let width = self.bars.as_ref().map(|bars| columns(&bars.terminal));
         self.clear();
         let mut stderr = io::stderr().lock();
-        if let Some(width) = width.filter(|&width| width >= 16) {
-            // Keep the final byte counts and ratio on terminals where
-            // the full summary is wider than one row. Never truncate data.
-            let mut line = String::new();
-            for field in [
-                format!("{} in", amount(input)),
-                format!("{} out", amount(output)),
-                rate_text(rate, false),
-                format!("ratio {}", ratio(input, output)),
-            ] {
-                if !line.is_empty()
-                    && measure_text_width(&line) + 2 + measure_text_width(&field) > width
-                {
-                    let _ = writeln!(stderr, "{line}");
-                    line.clear();
-                }
-                if !line.is_empty() {
-                    line.push_str("  ");
-                }
-                line.push_str(&field);
+
+        if let Some(width) = width {
+            // The bar stays, finished, as pip leaves it.
+            let tail = format!(
+                "{} {}",
+                theme.paint(Role::Size, &amount(input)),
+                theme.paint(Role::Time, &format!("in {}", seconds(elapsed)))
+            );
+            let room = width.saturating_sub(INDENT.len() + 1 + measure_text_width(&tail));
+            if room >= MIN_BAR {
+                let bar = theme.bar(1.0, room.min(MAX_BAR), Role::Done);
+                let _ = writeln!(stderr, "{INDENT}{bar} {tail}");
             }
-            let _ = writeln!(stderr, "{line}");
-        } else {
-            let _ = writeln!(stderr, "{summary}");
         }
+
+        let fields = [
+            format!(
+                "{} {}",
+                theme.bold(Role::Done, self.job.done),
+                self.job.target
+            ),
+            format!(
+                "{} {} {}",
+                theme.paint(Role::Size, &amount(input)),
+                theme.paint(Role::Muted, theme.arrow()),
+                theme.paint(Role::Size, &amount(output))
+            ),
+            theme.paint(Role::Accent, &rate_text(rate, false)),
+            theme.paint(Role::Muted, &format!("ratio {}", ratio(input, output))),
+        ];
+        // Never cut the final numbers: start a new line instead.
+        let width = width.filter(|&width| width >= 16).unwrap_or(usize::MAX);
+        let separator = theme.separator();
+        let mut line = String::new();
+        for field in fields {
+            if !line.is_empty()
+                && measure_text_width(&line)
+                    + measure_text_width(&separator)
+                    + measure_text_width(&field)
+                    > width
+            {
+                let _ = writeln!(stderr, "{line}");
+                line.clear();
+            }
+            if !line.is_empty() {
+                line.push_str(&separator);
+            }
+            line.push_str(&field);
+        }
+        let _ = writeln!(stderr, "{line}");
     }
 
     fn clear(&mut self) {
@@ -234,25 +253,39 @@ impl State {
         }
         self.drawn_at = now;
         self.meter.sample(now);
-        let phase = self.meter.phase.label();
+        let frame =
+            (now.duration_since(self.meter.started).as_millis() / FRAME.as_millis()) as usize;
 
         if let Some(bars) = &self.bars {
-            let width = columns(&bars.terminal).saturating_sub(LABEL);
-            let file = file_row(&self.meter, width);
-            let total = total_row(&self.meter, width);
-            bars.draw(file, total, width, force);
+            let width = columns(&bars.terminal);
+            let entry = entry_row(&self.meter, &self.theme, width, frame);
+            let total = total_row(&self.meter, &self.theme, width, true);
+            bars.draw(entry, total, force);
         } else {
-            let file = file_row(&self.meter, 100);
-            let total = total_row(&self.meter, 100);
+            // A log has no spinner: "File name  size", as before.
+            let entry = match &self.meter.entry {
+                Some(file) => format!(
+                    "{}  {}",
+                    file.path.to_string_lossy().escape_debug(),
+                    size_progress(file.read, file.expected)
+                ),
+                None => self.meter.phase.label().to_owned(),
+            };
+            let total = total_row(&self.meter, &self.theme, LOG_WIDTH, false);
             let _ = writeln!(
                 io::stderr().lock(),
                 "File {}\nTotal {}  {}",
-                file.message,
-                phase,
-                total.message
+                theme_fit(&self.theme, &entry),
+                self.meter.phase.label(),
+                total.trim_start()
             );
         }
     }
+}
+
+/// A log line's entry, cut to [`LOG_WIDTH`] from the left.
+fn theme_fit(theme: &Theme, entry: &str) -> String {
+    theme.fit_left(entry, LOG_WIDTH)
 }
 
 fn columns(terminal: &Term) -> usize {
@@ -260,114 +293,149 @@ fn columns(terminal: &Term) -> usize {
     usize::from(terminal.size().1).saturating_sub(1)
 }
 
-fn file_row(meter: &Meter, width: usize) -> Row {
+/// The current entry: a spinner, or a check once it is done, its path, and
+/// its bytes at the right edge. Between entries, the phase.
+fn entry_row(meter: &Meter, theme: &Theme, width: usize, frame: usize) -> String {
+    let spinner = theme.paint(Role::Accent, theme.spinner(frame));
     let Some(file) = &meter.entry else {
-        let mut row = Row::text(truncate_str(meter.phase.label(), width, "…").into_owned());
-        if measure_text_width(&row.message) + 2 <= width {
-            row.layout = Layout::Indeterminate;
-        }
-        return row;
+        let row = format!("  {spinner} {}", meter.phase.label());
+        return truncate_str(&row, width, theme.ellipsis()).into_owned();
     };
-
-    let bytes = size_progress(file.read, file.expected);
-    let compact = compact_progress(file.read, file.expected);
-    let (layout, bytes, message_width) =
-        if file.expected.is_some() && measure_text_width(&bytes) + MIN_BAR + 7 <= width {
-            (Layout::Bar, bytes, width - MIN_BAR)
-        } else if file.expected.is_some() && measure_text_width(&compact) + MIN_BAR + 7 <= width {
-            (Layout::Bar, compact, width - MIN_BAR)
-        } else if measure_text_width(&bytes) + 8 <= width {
-            (Layout::Text, bytes, width)
-        } else {
-            (Layout::Text, compact, width)
-        };
-    let status = if file.done && measure_text_width(&bytes) + 12 <= message_width {
-        " ✓"
+    let mark = if file.done {
+        theme.paint(Role::Done, theme.check())
     } else {
-        ""
+        spinner
     };
-    let name_width =
-        message_width.saturating_sub(measure_text_width(&bytes) + measure_text_width(status) + 2);
-    let full_name: String = file
+    let full = size_progress(file.read, file.expected);
+    let compact = compact_progress(file.read, file.expected);
+    let name: String = file
         .path
         .to_string_lossy()
         .chars()
         .flat_map(char::escape_debug)
         .collect();
-    let name = if measure_text_width(&full_name) > name_width {
-        let leaf = full_name.rsplit('/').next().unwrap_or(&full_name);
-        truncate_str(leaf, name_width, "…")
-    } else {
-        full_name.as_str().into()
-    };
-    let message = if name.is_empty() {
-        truncate_str(&bytes, message_width, "…").into_owned()
-    } else {
-        format!("{name}  {bytes}{status}")
-    };
-    Row {
-        message,
-        layout,
-        done: file.read,
-        expected: file.expected,
+    // Indent, mark and a space before the name; two spaces after it.
+    for size in [&full, &compact] {
+        let fixed = 2 + 1 + 1 + 2 + measure_text_width(size);
+        if fixed + 4 <= width {
+            let name = theme.fit_left(&name, width - fixed);
+            let pad = " ".repeat(width - fixed - measure_text_width(&name));
+            return format!("  {mark} {name}{pad}  {}", theme.paint(Role::Size, size));
+        }
     }
+    let row = format!("  {mark} {}", theme.paint(Role::Size, &compact));
+    truncate_str(&row, width, theme.ellipsis()).into_owned()
 }
 
-fn total_row(meter: &Meter, width: usize) -> Row {
+/// The total: a bar when it fits, then the percentage, bytes, rate, time
+/// left and the live ratio, dropping the least needed first. The rate and
+/// ratio stay longest.
+fn total_row(meter: &Meter, theme: &Theme, width: usize, bar: bool) -> String {
     if meter.external {
-        let message = if width >= 32 {
+        let message = if width >= 36 {
             "live rate and ratio unavailable"
         } else {
             "rate —  ratio —"
         };
-        let mut row = Row::text(truncate_str(message, width, "…").into_owned());
-        if measure_text_width(&row.message) + 2 <= width {
-            row.layout = Layout::Indeterminate;
-        }
-        return row;
+        let row = format!("{INDENT}{}", theme.paint(Role::Muted, message));
+        return truncate_str(&row, width, theme.ellipsis()).into_owned();
     }
 
-    let percent = meter
-        .percent()
-        .map_or_else(String::new, |p| format!("{p}%  "));
-    let provisional = live_ratio(meter);
-    let bytes = size_progress(meter.input, meter.expected);
-    let rate = rate_text(meter.rate, false);
-    let compact_rate = rate_text(meter.rate, true);
-    let full = format!("{bytes}  {percent}{rate}  ratio {provisional}");
-    let compact_bytes = compact_progress(meter.input, meter.expected);
-    let compact = format!("{compact_bytes} {percent}{compact_rate} {provisional}");
-    let minimum = format!("{percent}{compact_rate}  {provisional}");
-    let essentials = format!("{compact_rate}  {provisional}");
-    let possible_bar = meter.expected.is_some();
-    for (message, layout) in [
-        (&full, Layout::Bar),
-        (&compact, Layout::Bar),
-        (&full, Layout::Text),
-        (&compact, Layout::Text),
-        (&minimum, Layout::Text),
-        (&essentials, Layout::Text),
-    ] {
-        if layout == Layout::Bar && !possible_bar {
-            continue;
-        }
-        let reserve = if layout == Layout::Bar { MIN_BAR } else { 0 };
-        if measure_text_width(message) + reserve <= width {
-            return Row {
-                message: message.to_owned(),
-                layout,
-                done: meter.input,
-                expected: meter.expected,
-            };
+    let percent = meter.percent().map(|p| (Role::Strong, format!("{p}%")));
+    let bytes = (Role::Size, size_progress(meter.input, meter.expected));
+    let compact_bytes = (Role::Size, compact_progress(meter.input, meter.expected));
+    let rate = (Role::Accent, rate_text(meter.rate, false));
+    let compact_rate = (Role::Accent, rate_text(meter.rate, true));
+    let eta = meter
+        .eta()
+        .filter(|_| meter.rate.is_some())
+        .map(|left| (Role::Time, format!("eta {}", clock(left))));
+    let ratio = (Role::Muted, format!("ratio {}", live_ratio(meter)));
+
+    let with = |fields: &[Option<&(Role, String)>]| -> Vec<(Role, String)> {
+        fields
+            .iter()
+            .flatten()
+            .map(|&field| field.clone())
+            .collect()
+    };
+    let p = percent.as_ref();
+    let candidates = [
+        with(&[p, Some(&bytes), Some(&rate), eta.as_ref(), Some(&ratio)]),
+        with(&[p, Some(&bytes), Some(&rate), Some(&ratio)]),
+        with(&[p, Some(&compact_bytes), Some(&rate), Some(&ratio)]),
+        with(&[p, Some(&rate), Some(&ratio)]),
+        with(&[p, Some(&compact_rate), Some(&ratio)]),
+        with(&[Some(&compact_rate), Some(&ratio)]),
+    ];
+    let text_width = |fields: &[(Role, String)]| {
+        fields
+            .iter()
+            .map(|(_, text)| measure_text_width(text))
+            .sum::<usize>()
+            + fields.len().saturating_sub(1)
+    };
+    let paint = |fields: &[(Role, String)]| {
+        fields
+            .iter()
+            .map(|(role, text)| theme.paint(*role, text))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let fraction = match (meter.expected, meter.percent()) {
+        (Some(expected), _) if expected > 0 => meter.input as f64 / expected as f64,
+        (_, Some(percent)) => percent as f64 / 100.0,
+        _ => 0.0,
+    };
+    if bar && meter.expected.is_some() {
+        for fields in &candidates {
+            let room = width.saturating_sub(INDENT.len() + 1 + text_width(fields));
+            if room >= MIN_BAR {
+                let bar = theme.bar(fraction, room.min(MAX_BAR), Role::Accent);
+                return format!("{INDENT}{bar} {}", paint(fields));
+            }
         }
     }
-    Row::text(truncate_str(&essentials, width, "…").into_owned())
+    for fields in &candidates {
+        if INDENT.len() + text_width(fields) <= width {
+            return format!("{INDENT}{}", paint(fields));
+        }
+    }
+    let essentials = &candidates[candidates.len() - 1];
+    truncate_str(&paint(essentials), width, theme.ellipsis()).into_owned()
 }
 
+/// The unit for `bytes`: its divisor and name.
+fn unit(bytes: u64) -> (f64, &'static str) {
+    const UNITS: [&str; 7] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
+    let power = (bytes.max(1).ilog2() / 10) as usize;
+    ((1u64 << (10 * power)) as f64, UNITS[power])
+}
+
+/// "42.1 MiB", or "512 B".
 fn amount(bytes: u64) -> String {
-    indicatif::HumanBytes(bytes).to_string()
+    match unit(bytes) {
+        (_, "B") => format!("{bytes} B"),
+        (scale, name) => format!("{:.1} {name}", bytes as f64 / scale),
+    }
 }
 
+/// "101.8/213.2 MiB", in the unit of the larger.
+fn size_progress(bytes: u64, limit: Option<u64>) -> String {
+    let Some(limit) = limit else {
+        return amount(bytes);
+    };
+    match unit(bytes.max(limit)) {
+        (_, "B") => format!("{bytes}/{limit} B"),
+        (scale, name) => format!(
+            "{:.1}/{:.1} {name}",
+            bytes as f64 / scale,
+            limit as f64 / scale
+        ),
+    }
+}
+
+/// "3/6M": the narrowest form.
 fn compact_progress(bytes: u64, limit: Option<u64>) -> String {
     let largest = bytes.max(limit.unwrap_or(0));
     let units = ['B', 'K', 'M', 'G', 'T', 'P', 'E'];
@@ -388,13 +456,6 @@ fn compact_progress(bytes: u64, limit: Option<u64>) -> String {
     }
 }
 
-fn size_progress(bytes: u64, limit: Option<u64>) -> String {
-    limit.map_or_else(
-        || amount(bytes),
-        |limit| format!("{}/{}", amount(bytes), amount(limit)),
-    )
-}
-
 fn rate_text(bytes: Option<f64>, compact: bool) -> String {
     let value = bytes.map_or_else(
         || "—".to_owned(),
@@ -404,6 +465,25 @@ fn rate_text(bytes: Option<f64>, compact: bool) -> String {
         format!("{value}MiB/s")
     } else {
         format!("{value} MiB/s")
+    }
+}
+
+/// pip's clock: "0:00:03".
+fn clock(time: Duration) -> String {
+    let s = time.as_secs_f64().round() as u64;
+    format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+/// "0.42 s", "5.2 s" or "2:31".
+fn seconds(time: Duration) -> String {
+    let s = time.as_secs_f64();
+    if s < 1.0 {
+        format!("{s:.2} s")
+    } else if s < 60.0 {
+        format!("{s:.1} s")
+    } else {
+        let s = s.round() as u64;
+        format!("{}:{:02}", s / 60, s % 60)
     }
 }
 
@@ -427,8 +507,14 @@ fn ratio(input: u64, output: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::Depth;
     use std::path::PathBuf;
     use xc_core::progress::{EntryOutcome, SAMPLE};
+
+    const PLAIN: Theme = Theme {
+        depth: Depth::None,
+        unicode: true,
+    };
 
     fn meter(events: &[Event]) -> Meter {
         let start = Instant::now();
@@ -454,7 +540,7 @@ mod tests {
             bytes: Some(1_000),
         };
         let mut meter = meter(&[totals, entry(1, "empty", 0)]);
-        assert!(total_row(&meter, 100).message.contains("0%"));
+        assert!(total_row(&meter, &PLAIN, 100, true).contains("0%"));
         assert_eq!(live_ratio(&meter), "—");
         let now = meter.started;
         meter.apply(&entry(2, "last", 1_000), now);
@@ -467,8 +553,9 @@ mod tests {
         );
         meter.sample(now + SAMPLE);
         assert_eq!(live_ratio(&meter), "~5.5%");
-        let row = total_row(&meter, 100).message;
+        let row = total_row(&meter, &PLAIN, 100, true);
         assert!(row.contains("100%") && row.contains("MiB/s"), "{row}");
+        assert!(row.contains("━━━━━━━━━━"), "{row}");
         meter.apply(
             &Event::EntryFinished {
                 id: 2,
@@ -477,8 +564,25 @@ mod tests {
             },
             now,
         );
-        assert!(file_row(&meter, 100).message.ends_with(" ✓"));
+        let row = entry_row(&meter, &PLAIN, 60, 0);
+        assert!(row.starts_with("  ✓ last "), "{row}");
+        assert!(row.ends_with("  1000/1000 B"), "{row}");
         assert_eq!(ratio(1_000, 60), "6.0%");
+    }
+
+    #[test]
+    fn sizes_share_a_unit_like_pip() {
+        assert_eq!(amount(512), "512 B");
+        assert_eq!(amount(44_150_000), "42.1 MiB");
+        assert_eq!(
+            size_progress(106_745_036, Some(223_502_131)),
+            "101.8/213.1 MiB"
+        );
+        assert_eq!(size_progress(900, Some(4096)), "0.9/4.0 KiB");
+        assert_eq!(clock(Duration::from_secs(3)), "0:00:03");
+        assert_eq!(clock(Duration::from_secs(3725)), "1:02:05");
+        assert_eq!(seconds(Duration::from_millis(420)), "0.42 s");
+        assert_eq!(seconds(Duration::from_secs(151)), "2:31");
     }
 
     #[test]
@@ -496,18 +600,42 @@ mod tests {
             },
         ]);
         meter.rate = Some(24.7 * 1024.0 * 1024.0);
-        for columns in [36, 50, 80, 104] {
-            let width = columns - LABEL - 1;
-            let one = file_row(&meter, width).render("File  ", width);
-            let two = total_row(&meter, width).render("Total ", width);
-            assert!(measure_text_width(&one) < columns, "{one}");
-            assert!(measure_text_width(&two) < columns, "{two}");
-            assert!(
-                two.contains("50%") && two.contains("MiB/s") && two.contains("~66.7%"),
-                "{two}"
-            );
-            if columns >= 80 {
-                assert!(one.contains('█') && two.contains('█'));
+        for theme in [
+            PLAIN,
+            Theme {
+                depth: Depth::TrueColor,
+                unicode: true,
+            },
+            Theme {
+                depth: Depth::None,
+                unicode: false,
+            },
+        ] {
+            for columns in [24, 36, 50, 80, 104] {
+                let width = columns - 1;
+                let one = entry_row(&meter, &theme, width, 3);
+                let two = total_row(&meter, &theme, width, true);
+                assert!(measure_text_width(&one) <= width, "{columns}: {one}");
+                assert!(measure_text_width(&two) <= width, "{columns}: {two}");
+                let text = console::strip_ansi_codes(&two);
+                assert!(
+                    text.contains("MiB/s") && text.contains("~66.7%"),
+                    "{columns}: {text}"
+                );
+                if columns >= 36 {
+                    assert!(text.contains("50%"), "{columns}: {text}");
+                }
+                if columns >= 50 {
+                    // The entry keeps the end of its path.
+                    assert!(console::strip_ansi_codes(&one).contains("payload"), "{one}");
+                }
+                if columns >= 80 {
+                    assert!(
+                        text.contains(if theme.unicode { "━" } else { "#" }),
+                        "{text}"
+                    );
+                    assert!(text.contains("eta 0:00:00"), "{text}");
+                }
             }
         }
     }

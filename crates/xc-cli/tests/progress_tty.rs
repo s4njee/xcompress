@@ -246,6 +246,22 @@ fn capture(root: &Path, columns: u16, mode: &str, throttle: bool) -> (Vec<u8>, S
     (output, terminal)
 }
 
+/// `text` cut into rows of `width` columns, as a terminal wraps it.
+fn rows_of(text: &str, width: usize) -> Vec<String> {
+    let mut rows = vec![String::new()];
+    let mut used = 0;
+    for c in text.chars() {
+        let w = console::measure_text_width(c.encode_utf8(&mut [0; 4]));
+        if used + w > width {
+            rows.push(String::new());
+            used = 0;
+        }
+        rows.last_mut().unwrap().push(c);
+        used += w;
+    }
+    rows
+}
+
 fn positive_rate(frame: &str) -> bool {
     let mut previous = "";
     for field in frame.split_whitespace() {
@@ -274,36 +290,50 @@ fn wide_and_narrow_terminals_show_two_live_rows_and_keep_stdout_valid() {
     for width in [36, 104] {
         let (archive, rendered) = capture(dir.path(), width, "auto", true);
         let text = console::strip_ansi_codes(&rendered);
-        assert!(text.contains("File  ") && text.contains("Total "));
+        assert!(
+            text.starts_with(
+                "Creating standard output from one-漢字-and-a-long-filename \
+                 and two-another-long-filename"
+            ),
+            "{text}"
+        );
         assert!(text.contains("one-") && text.contains("two-"), "{text}");
         assert!(
             text.contains("Finalizing archive") && text.contains("Finishing compression"),
             "{text}"
         );
-        let mut paired_frames = 0;
-        for row in text.split(['\n', '\r']) {
-            if let Some((file, total)) = row.split_once("Total ") {
-                if file.starts_with("File  ") {
-                    paired_frames += 1;
-                    assert_eq!(
-                        console::measure_text_width(file),
-                        usize::from(width),
-                        "{file}"
-                    );
-                    assert!(
-                        console::measure_text_width(total) + 6 <= usize::from(width),
-                        "{total}"
-                    );
-                }
-            }
+        // indicatif pads each row to the terminal's width and lets it wrap,
+        // so cut what it wrote into rows. Every row leaves the last column
+        // blank, and an entry's row puts its size just before it.
+        let rows: Vec<String> = text
+            .split(['\n', '\r'])
+            .flat_map(|segment| rows_of(segment, usize::from(width)))
+            .collect();
+        let entries = rows
+            .iter()
+            .filter(|row| row.starts_with("  ") && !row.starts_with("    "))
+            .filter(|row| row.contains("-filename"))
+            .inspect(|row| {
+                assert!(row.ends_with("MiB ") || row.ends_with(" B "), "{row:?}");
+            })
+            .count();
+        let totals = rows
+            .iter()
+            .filter(|row| row.starts_with("    ") && row.contains("MiB/s"))
+            .inspect(|row| {
+                assert!(row.ends_with(' '), "{row:?}");
+                assert!(row.contains("ratio "), "{row}");
+            })
+            .count();
+        assert!(entries > 2 && totals > 2, "{text}");
+        if width >= 80 {
+            assert!(text.contains('━') && text.contains('─'), "{text}");
         }
-        assert!(paired_frames > 2, "{text}");
-        assert!(text.contains('█') && text.contains('░'), "{text}");
         // The final line contains an average. Require a real live sample in a frame too.
         assert!(
-            text.split("Total ")
-                .skip(1)
-                .any(|frame| { frame.split(['\r', '\n']).next().is_some_and(positive_rate) }),
+            rows.iter()
+                .filter(|row| row.starts_with("    "))
+                .any(|row| positive_rate(row)),
             "{text}"
         );
         let ratio = format!(

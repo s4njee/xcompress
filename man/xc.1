@@ -156,6 +156,19 @@ executable on PATH; RAR reading does not.
 The RAR writer stages ordinary files and directories and does not accept
 symlinks. The external encoder does not provide live per-file byte rates.
 Encrypted, split, and self-extracting archives are not supported.
+.SH ENVIRONMENT
+.TP
+.B NO_COLOR
+When set and not empty, progress and errors on a terminal are not coloured.
+.TP
+.B COLORTERM
+.B truecolor
+or
+.B 24bit
+selects 24-bit colour; otherwise 256 colours are used.
+.TP
+.BR LC_ALL ", " LC_CTYPE ", " LANG
+Outside a UTF-8 locale, bars, spinners and marks are drawn in ASCII.
 .SH EXIT STATUS
 Zero indicates success.
 A nonzero status indicates an error.

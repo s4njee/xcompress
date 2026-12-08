@@ -438,6 +438,26 @@ impl Error {
         format!("{:#}", self.0.inner)
     }
 
+    /// The message's layers, outermost first: each piece of context, then
+    /// the cause, as [`message`](Self::message) joins them with ": ". A
+    /// layer that only repeats its neighbour is left out.
+    pub fn layers(&self) -> Vec<String> {
+        let all: Vec<String> = self.0.inner.chain().map(ToString::to_string).collect();
+        let mut layers: Vec<String> = Vec::with_capacity(all.len());
+        for (at, layer) in all.iter().enumerate() {
+            let repeats_previous = layers.last().is_some_and(|previous| {
+                previous == layer || previous.ends_with(&format!(" {layer}"))
+            });
+            let next_says_more = all
+                .get(at + 1)
+                .is_some_and(|next| next != layer && next.starts_with(layer.as_str()));
+            if !layer.is_empty() && !repeats_previous && !next_says_more {
+                layers.push(layer.clone());
+            }
+        }
+        layers
+    }
+
     /// Whether a cause of type `E` is in the chain.
     pub fn is<E: std::error::Error + 'static>(&self) -> bool {
         self.downcast_ref::<E>().is_some()

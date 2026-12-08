@@ -12,6 +12,7 @@ mod cat;
 mod info;
 mod progress;
 mod stdout;
+mod theme;
 
 use progress::Mode;
 
@@ -183,14 +184,51 @@ fn main() {
             }
             std::process::exit(128 + libc::SIGPIPE);
         }
-        eprintln!("xc: {error:#}");
+        report(&error);
         std::process::exit(1);
+    }
+}
+
+/// Report `error` on standard error: in pip's layout on a terminal, and
+/// as one `xc: message` line for scripts and logs.
+fn report(error: &xc_core::Error) {
+    use std::io::{IsTerminal, Write};
+    let stderr = std::io::stderr();
+    if !stderr.is_terminal() {
+        eprintln!("xc: {error:#}");
+        return;
+    }
+    let theme = theme::Theme::detect(true);
+    let _ = write!(
+        stderr.lock(),
+        "{}",
+        theme.error(error.code(), &error.layers())
+    );
+}
+
+/// "backup.tar.zst", or "standard output" for `-`.
+fn target(path: &std::path::Path) -> String {
+    if path == std::path::Path::new("-") {
+        "standard output".to_owned()
+    } else {
+        path.display().to_string()
+    }
+}
+
+/// "project/", "a and b", or "project/ and 3 more".
+fn sources(paths: &[PathBuf]) -> Option<String> {
+    let names: Vec<String> = paths.iter().map(|path| target(path)).collect();
+    match names.as_slice() {
+        [] => None,
+        [one] => Some(one.clone()),
+        [one, two] => Some(format!("{one} and {two}")),
+        [first, rest @ ..] => Some(format!("{first} and {} more", rest.len())),
     }
 }
 
 fn run(cli: Cli) -> Result<()> {
     // Only creating and compressing draw progress, as before the job API.
-    let (request, progress) = match cli.command {
+    let (request, progress): (Request, Option<(Mode, progress::Job)>) = match cli.command {
         Action::Worker => {
             return xc_core::worker::serve(
                 std::io::BufReader::new(std::io::stdin()),
@@ -203,16 +241,24 @@ fn run(cli: Cli) -> Result<()> {
             format,
             level,
             overwrite,
-        } => (
-            Request::Create(job::Create {
-                archive,
-                sources: paths,
-                format: format.map(ArchiveFormat::from),
-                level,
-                overwrite,
-            }),
-            Some(cli.progress),
-        ),
+        } => {
+            let job = progress::Job {
+                doing: "Creating",
+                done: "Created",
+                target: target(&archive),
+                from: sources(&paths),
+            };
+            (
+                Request::Create(job::Create {
+                    archive,
+                    sources: paths,
+                    format: format.map(ArchiveFormat::from),
+                    level,
+                    overwrite,
+                }),
+                Some((cli.progress, job)),
+            )
+        }
         Action::Info { archive, json } => return info::run(&archive, json),
         Action::Cat { archive, members } => return cat::run(&archive, &members),
         Action::List { archive } => (
@@ -248,16 +294,28 @@ fn run(cli: Cli) -> Result<()> {
             format,
             level,
             overwrite,
-        } => (
-            Request::Compress(job::Compress {
-                input,
-                output,
-                format: format.map(Filter::from),
-                level,
-                overwrite,
-            }),
-            Some(cli.progress),
-        ),
+        } => {
+            let job = progress::Job {
+                doing: "Compressing",
+                done: "Compressed",
+                target: target(&output),
+                from: Some(if input == std::path::Path::new("-") {
+                    "standard input".to_owned()
+                } else {
+                    input.display().to_string()
+                }),
+            };
+            (
+                Request::Compress(job::Compress {
+                    input,
+                    output,
+                    format: format.map(Filter::from),
+                    level,
+                    overwrite,
+                }),
+                Some((cli.progress, job)),
+            )
+        }
         Action::Decompress {
             input,
             output,
@@ -272,7 +330,9 @@ fn run(cli: Cli) -> Result<()> {
         ),
     };
     request.validate()?;
-    let progress = progress.map_or_else(Progress::default, progress::terminal);
+    let progress = progress.map_or_else(Progress::default, |(mode, job)| {
+        progress::terminal(mode, job)
+    });
     stdout::with_stdout(|stdout| job::run(&request, Some(stdout), &progress))?;
     Ok(())
 }
