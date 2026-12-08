@@ -1,57 +1,82 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/xc-icon-dark.png">
-  <img src="docs/assets/xc-icon-light.png" alt="xc" width="128" height="128">
-</picture>
+<img src="docs/assets/xc-icon-dark.png" alt="xc icon" width="128" height="128">
 
-# xc
+# xcompress
 
-**One archiver for tar, ZIP, 7z and RAR.**<br>
-Create, list and extract with one command, live compression progress, and extraction that stays inside its destination.
+**`xc`: one archiver for tar, ZIP, 7z and RAR.**<br>
+Create, list, browse and extract with one command, a live progress view, and extraction that stays inside its destination.<br>
 Ships with **`xct`**, a Rust port of the GNU tar command line.
 
-[![Rust CI](https://github.com/s4njee/xc/actions/workflows/ci.yml/badge.svg)](https://github.com/s4njee/xc/actions/workflows/ci.yml)
+[![CI](https://github.com/s4njee/xcompress/actions/workflows/ci.yml/badge.svg)](https://github.com/s4njee/xcompress/actions/workflows/ci.yml)
 [![Rust 2024](https://img.shields.io/badge/Rust-2024%20edition-b7410e?logo=rust&logoColor=white)](Cargo.toml)
 [![MSRV 1.85](https://img.shields.io/badge/MSRV-1.85-b7410e?logo=rust&logoColor=white)](Cargo.toml)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-555?logo=linux&logoColor=white)](docs/install.md)
+[![Version](https://img.shields.io/badge/version-0.1.0-DC143C)](Cargo.toml)
 <br>
 [![Formats](https://img.shields.io/badge/formats-tar%20%C2%B7%20zip%20%C2%B7%207z%20%C2%B7%20rar-2ea44f)](docs/formats.md)
 [![Codecs](https://img.shields.io/badge/codecs-gzip%20%C2%B7%20bzip2%20%C2%B7%20xz%20%C2%B7%20zstd-8A2BE2)](docs/formats.md)
+[![Seekable zstd](https://img.shields.io/badge/tar.zst-seekable-DC143C)](docs/browsing.md)
 [![GNU tar oracle](https://img.shields.io/badge/tested%20against-GNU%20tar%201.35-e67e22)](docs/interoperability.md)
-[![Tests](https://img.shields.io/badge/tests-207-success)](#testing)
+[![Tests](https://img.shields.io/badge/tests-333%20passing-success)](#testing)
+[![NO_COLOR](https://img.shields.io/badge/NO__COLOR-respected-555)](https://no-color.org/)
 
+[Motivation](#motivation) ·
 [Quick start](#quick-start) ·
-[Why xc?](#why-xc) ·
 [Formats](#formats) ·
 [Usage](#usage) ·
 [xct](#xct-gnu-tar-compatibility-preview) ·
 [How it works](#how-it-works) ·
-[Tech stack](#tech-stack) ·
+[Performance](#performance) ·
 [Roadmap](#roadmap)
 
 <br>
 
-<img src="docs/assets/xc-demo.gif" alt="Terminal recording: xc creates a tar.gz and a ZIP from a 213 MiB tree with live File and Total progress bars, lists the ZIP, extracts the tar.gz and verifies it with diff, then pipes a tar.zst from xc create into xc list" width="900">
+<img src="docs/assets/xc-demo.gif" alt="Terminal recording: xc creates a tar.gz from a 240 MiB tree with a live spinner row and crimson progress bar that turns green when done, creates a seekable tar.zst, shows xc info, reads one file with xc cat, extracts and verifies it with diff, then shows an error with its cause" width="900">
 
-<sub>Real, unedited recording of <code>xc 0.1.0</code>: 805 kernel headers and a 208 MiB server log (213 MiB, 841 entries). Ryzen 9 7950X, tmpfs.</sub>
+<sub>Real, unedited recording of <code>xc 0.1.0</code> in a 100×24 terminal: 48 source files and a 240 MiB server log (240.8 MiB, 56 entries) on NVMe, Ryzen 9 7950X.<br>
+<a href="docs/assets/xc-demo.mp4">Watch it as MP4</a> · recorded with <a href="scripts/record-demo.py"><code>scripts/record-demo.py</code></a></sub>
 
 </div>
 
 ---
 
-## Why xc?
+## Motivation
 
-Archiving on Unix usually means remembering four tools and their flags: `tar` for tarballs,
-`zip`/`unzip`, `7z`, and `unrar`, plus `pv` if you want to see progress. `xc` puts them behind one
-small command set and adds the safety checks people forget.
+Archiving on Unix usually means four tools and four sets of flags: `tar` for tarballs,
+`zip`/`unzip`, `7z` and `unrar`, plus `pv` if you want to see how far along you are. Each has its
+own idea of what is safe. GNU tar replaces existing files when it extracts, `tar -cf` leaves a
+half-written archive behind when it is interrupted, and whether an archive can write outside the
+directory you extract into depends on the tool and its version.
+
+xc started from three wishes:
+
+- **One small command set for every format.** `xc create`, `list`, `info`, `cat` and `extract`.
+  The output name chooses the format, and reading detects it from the bytes, not the extension.
+- **Safe by default, honest while it works.** Extraction is confined to its destination and keeps
+  existing files unless you ask otherwise. Archives are published only when complete. Progress
+  counts real payload bytes and never reaches 100% before the archive is finalized.
+- **An engine, not only a command.** Everything lives in `xc-core`, a library with jobs, typed
+  progress events, cancellation and typed errors, and no terminal I/O, so that a GUI can browse
+  and extract archives with the same code the CLI uses.
+
+Along the way it removes a limit that tar has always had. To read one file from a `.tar.gz` you
+decode everything before it. xc writes `.tar.zst` as **seekable** zstd, a stream of independent
+frames with a seek table at the end, so `xc cat` and a GUI can open one member the way they
+would open a ZIP entry, while `zstd -d` and GNU tar still read the file as an ordinary
+`.tar.zst`.
+
+For scripts that already speak tar, **`xct`** runs on the same engine with GNU tar 1.35's command
+line, tested option by option against the real thing.
 
 |  | The usual tools | **xc** |
 |---|---|---|
 | Commands | a different tool and flag set per format | **`xc create` / `list` / `extract`** for every format |
 | Choosing a format | flags such as `-z`, `-j`, `-J`, `--zstd`, or a different tool | **the output suffix**, or `--format` |
 | Reading | you say what the archive is | **detected from its contents**, even without an extension |
-| Progress | none, or `pv` on the byte stream | **current file and total bars** with rate and live compression ratio |
+| One file from a `.tar.zst` | decode everything before it | **decode only its frames** (seekable zstd) |
+| Progress | none, or `pv` on the byte stream | **current file and a total bar** with rate, time left and live compression ratio |
+| Errors | one line of text | **the error and each of its causes**, crimson on a terminal, plain in logs |
 | Existing files on extract | replaced by default (GNU tar) | **kept by default**; `--overwrite` to replace |
 | Extraction safety | varies by tool | **confined to the destination**: unsafe paths and link targets are refused, and destination symlinks are not followed outside the root |
 | Failed or cancelled create | `tar -cf` leaves a partial archive behind | **published only when complete**, through a same-directory temp file; an existing archive survives |
@@ -64,7 +89,7 @@ sudo apt install build-essential pkg-config libarchive-dev
 ```
 
 ```bash
-cargo install --git https://github.com/s4njee/xc --locked
+cargo install --git https://github.com/s4njee/xcompress --locked
 ```
 
 ```bash
@@ -79,7 +104,7 @@ You need Rust 1.85 or newer, a C toolchain, `pkg-config`, and the libarchive dev
 ZIP, 7z and RAR also need an installed UTF-8 locale at runtime.
 
 ```bash
-git clone https://github.com/s4njee/xc.git && cd xc
+git clone https://github.com/s4njee/xcompress.git && cd xcompress
 ```
 
 ```bash
@@ -112,7 +137,7 @@ verifying and installing it, and the runtime libraries it needs.
 | Format | Create | List and extract | Stdin / stdout |
 |---|---|---|---|
 | `.tar` | ✅ built in | ✅ built in | both |
-| `.tar.gz` `.tar.bz2` `.tar.xz` `.tar.zst` | ✅ built in | ✅ built in | both |
+| `.tar.gz` `.tar.bz2` `.tar.xz` `.tar.zst` | ✅ built in; `.tar.zst` is written seekable | ✅ built in | both |
 | `.zip` (including ZIP64) | ✅ Deflate or stored, via libarchive | ✅ libarchive | write to stdout |
 | `.7z` | ✅ solid LZMA2, via libarchive | ✅ solid and non-solid LZMA2 | write to stdout |
 | `.rar` (RAR4 and RAR5) | ✅ with RARLAB `rar` installed, verified before publishing | ✅ libarchive, no helper needed | write to stdout |
@@ -143,6 +168,7 @@ ZIP level 0 stores entries without compression.
 ```bash
 xc list backup.7z                          # detected by content, not by name
 xc info backup.7z                          # format, solid, sizes, encryption, comment
+xc info backup.tar.zst                     # "tar.zst, seekable (16 frames)"
 xc extract backup.7z -C restored           # into a directory
 xc extract backup.tar.gz --strip-components 1 -C src
 xc extract backup.zip --overwrite          # replace existing files
@@ -159,11 +185,17 @@ xc decompress trace.log.xz trace-copy.log  # codec detected from the bytes
 
 ### Progress
 
-`--progress=auto` (the default) draws two bars on stderr when it is a terminal: the current file,
-and the whole job with throughput and compression ratio. A leading `~` marks a provisional ratio
-while the encoder is still buffering, and `—` means not measurable yet. Use `--progress=always`
-for plain-text updates when stderr is redirected, or `--progress=never` to turn it off. Archive
-bytes on stdout are never mixed with progress.
+`--progress=auto` (the default) draws two rows on stderr when it is a terminal: the current file
+with a spinner, and a bar for the whole job with bytes, throughput, time left and compression
+ratio. When the job ends the bar stays, filled, above a one-line summary. A leading `~` marks a
+provisional ratio while the encoder is still buffering, and `—` means not measurable yet. Use
+`--progress=always` for plain-text updates when stderr is redirected, or `--progress=never` to turn
+it off. Archive bytes on stdout are never mixed with progress.
+
+On a terminal, work in progress and errors are crimson and finished work is green; errors show
+their causes one per line, as later pip does. Colour is 24-bit when `COLORTERM` is `truecolor`,
+256-colour otherwise, and off with `NO_COLOR` or `TERM=dumb`; outside a UTF-8 locale the bars and
+marks are ASCII. Redirected stderr gets plain `xc: message` errors.
 
 ## xct: GNU tar compatibility preview
 
@@ -236,18 +268,21 @@ flowchart LR
         direction TB
         W["Source walk<br/>+ change detection"]
         X["Confined extractor<br/>cap-std, no symlink escapes"]
-        P["Progress counters<br/>file · total · ratio"]
+        P["Progress events<br/>entry · bytes · phase"]
         O["Atomic publication<br/>temp file → rename"]
     end
     subgraph B["Backends"]
         direction TB
         T["tar records<br/>GNU · PAX · ustar · v7 · sparse"]
-        C["Filters<br/>gzip · bzip2 · xz · zstd"]
+        C["Filters<br/>gzip · bzip2 · xz<br/>seekable zstd"]
         L["libarchive FFI<br/>ZIP · 7z · RAR read"]
         R["RARLAB rar<br/>RAR create, staged"]
     end
     F --> E --> B
 ```
+
+The two programs are thin. `xc` and `xct` parse a command line, turn it into a job request, and
+render what the engine reports. Everything that touches an archive is in `xc-core`.
 
 - **Containers and filters are separate.** Tar is a container; gzip, bzip2, xz and zstd are byte
   filters that wrap it, and `xc compress` uses them on their own. ZIP, 7z and RAR handle their own
@@ -259,12 +294,41 @@ flowchart LR
 - **Safe extraction.** Paths and link targets are checked before anything is written, and writes go
   through capability-confined directory handles (`cap-std`), so an archive cannot place files
   outside the destination, and existing destination symlinks are never followed out of it.
-- **Truthful progress.** Bars count source payload bytes actually scheduled for encoding, totals
-  only grow, nothing reaches 100% before the archive is finalized, and backends that cannot report
-  per-file bytes (solid 7z output, the RARLAB helper) show their real phase instead.
 - **All or nothing publication.** A named archive is written to a temporary file in the same
   directory and renamed into place only after the encoder, the container writer and any helper
   verification succeed. Cancellation or failure leaves the previous file untouched.
+
+### Seekable tar.zst
+
+```mermaid
+flowchart LR
+    A["frame 1<br/>tar bytes 0 – 32 MiB"] --> B["frame 2<br/>32 – 64 MiB"] --> C["…"] --> D["frame n<br/>last bytes"] --> S["skippable frame<br/>seek table"]
+```
+
+`xc create` cuts the tar stream into independent zstd frames and compresses them in parallel.
+Frames are 16 MiB at levels 0–5, 32 MiB at 6–12 and 64 MiB above, and the number of threads is
+held to a 2 GiB memory budget. After the last frame comes the seek table, in the
+[zstd seekable format](https://github.com/facebook/zstd/blob/dev/contrib/seekable_format/zstd_seekable_compression_format.md):
+one entry per frame with its compressed and decompressed size, inside a skippable frame that other
+zstd readers pass over. To read a member, xc maps its tar offset to the frames that hold it and
+decodes only those. `xc info` reports the frame count, and the [browsing guide](docs/browsing.md)
+covers the index and its cache.
+
+### Progress and the terminal view
+
+The engine never draws. A job sends typed events (totals, an entry started or finished, bytes in
+and out, a phase change, the final summary) to an observer, and a `Meter` turns them into a rate,
+time left and a live compression ratio. The rules keep the numbers honest: bars count source
+payload bytes actually scheduled for encoding, totals only grow, nothing reaches 100% before the
+archive is finalized, and backends that cannot report per-file bytes (solid 7z output, the RARLAB
+helper) show their real phase instead.
+
+The CLI draws those numbers in the manner of later pip: a spinner row for the current entry, and a
+heavy-line bar for the whole job in crimson that turns green and stays when the job is done, above
+a one-line summary. Fields drop one by one on narrow terminals, but the rate and ratio stay. Colour
+follows the terminal (24-bit with `COLORTERM=truecolor`, 256 colours otherwise, none with
+`NO_COLOR` or `TERM=dumb`), glyphs fall back to ASCII outside a UTF-8 locale, and redirected
+stderr gets plain log lines instead.
 
 ## Performance
 
@@ -304,7 +368,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets -- --nocapture
 ```
 
-207 tests cover the CLI end to end, progress on real pseudo-terminals at 36 and 104 columns, and
+333 tests cover the CLI end to end, progress on real pseudo-terminals at 36 and 104 columns, and
 differential runs against GNU tar 1.35 for `xct`. Every advertised format and action is exchanged
 in both directions with an independent tool: GNU tar and the reference compressors, Python's
 `zipfile` (including a 65,536-entry ZIP64), official 7-Zip, and RARLAB when installed. Fixtures
@@ -356,5 +420,5 @@ bench/            progress and streaming benchmarks
 - `man xc` and `man xct`
 
 <div align="center">
-<sub>The original xc codebase lives on the <a href="https://github.com/s4njee/xc/tree/legacy"><code>legacy</code></a> branch.</sub>
+<sub>The original xc codebase lives on the <a href="https://github.com/s4njee/xc/tree/legacy"><code>legacy</code></a> branch of <a href="https://github.com/s4njee/xc">s4njee/xc</a>.</sub>
 </div>
