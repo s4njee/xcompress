@@ -3,6 +3,8 @@ name = "xc-core"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 description = "The xc archive engine: formats, codecs, walking and extraction, with no terminal I/O"
 
 [features]

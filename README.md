@@ -13,6 +13,7 @@ Ships with **`xct`**, a Rust port of the GNU tar command line.
 [![MSRV 1.85](https://img.shields.io/badge/MSRV-1.85-b7410e?logo=rust&logoColor=white)](Cargo.toml)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-555?logo=linux&logoColor=white)](docs/install.md)
 [![Version](https://img.shields.io/badge/version-0.1.0-DC143C)](Cargo.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 <br>
 [![Formats](https://img.shields.io/badge/formats-tar%20%C2%B7%20zip%20%C2%B7%207z%20%C2%B7%20rar-2ea44f)](docs/formats.md)
 [![Codecs](https://img.shields.io/badge/codecs-gzip%20%C2%B7%20bzip2%20%C2%B7%20xz%20%C2%B7%20zstd-8A2BE2)](docs/formats.md)
@@ -382,6 +383,11 @@ checksums and metadata. See the [interoperability matrix](docs/interoperability.
   with jobs, progress events, per-job cancellation and typed errors; archive browsing and
   previews; selective, transactional extraction with zip-bomb limits; encryption; test, edit and
   convert; multi-threaded compression; and macOS support.
+- **[backlog-features.md](backlog-features.md): what sets xc apart.** Seekable tar.zst, faster
+  codecs, `xc grep`, archive diffs and measured presets.
+- **[backlog-usability.md](backlog-usability.md): friendly for everyone.** Errors with hints,
+  safe extract defaults, member selection, JSON output and exit codes for scripts, packages and
+  completions, and a smoother path for contributors.
 - **[plan.md](plan.md): `xct` parity.** The road from compatibility preview to a drop-in GNU tar
   1.35 replacement.
 
@@ -419,6 +425,11 @@ bench/            progress and streaming benchmarks
 - **[Interoperability matrix](docs/interoperability.md)** and **[performance](docs/performance.md)**
 - **[GNU tar compatibility inventory](docs/xct-compatibility.md)** for `xct`
 - `man xc` and `man xct`
+
+## License
+
+xc is released under the [MIT License](LICENSE). The test fixtures include files from libarchive under
+[its own license](crates/xc-cli/tests/fixtures/libarchive-COPYING).
 
 <div align="center">
 <sub>The original xc codebase lives on the <a href="https://github.com/s4njee/xc/tree/legacy"><code>legacy</code></a> branch of <a href="https://github.com/s4njee/xc">s4njee/xc</a>.</sub>

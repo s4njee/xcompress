@@ -6,6 +6,8 @@ members = ["crates/xc-core", "crates/xct", "crates/xc-cli"]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
+license = "MIT"
+repository = "https://github.com/s4njee/xcompress"
 
 [workspace.dependencies]
 xc-core = { path = "crates/xc-core", default-features = false }
