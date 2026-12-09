@@ -477,7 +477,7 @@ pub fn source_walk<'a>(
                     kind,
                     size,
                     mode: metadata.mode() & 0o7777,
-                    mtime: Some(FileTime::from_last_modification_time(&metadata)),
+                    mtime: Some(crate::times::modified(&metadata)),
                 },
                 metadata,
             }));

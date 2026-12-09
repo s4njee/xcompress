@@ -1893,7 +1893,7 @@ fn gnu_tar_positional_options_filtering_and_comparison() {
     fs::create_dir(root.join("two")).unwrap();
     fs::write(root.join("one/a"), b"abc").unwrap();
     fs::set_permissions(root.join("one/a"), fs::Permissions::from_mode(0o644)).unwrap();
-    filetime::set_file_mtime(
+    xc_core::times::set_file_mtime(
         root.join("one/a"),
         filetime::FileTime::from_unix_time(100, 0),
     )
@@ -1935,7 +1935,7 @@ fn gnu_tar_positional_options_filtering_and_comparison() {
     assert_eq!(actual.status.code(), expected.status.code());
     fs::write(root.join("one/a"), b"changed size").unwrap();
     fs::set_permissions(root.join("one/a"), fs::Permissions::from_mode(0o700)).unwrap();
-    filetime::set_file_mtime(
+    xc_core::times::set_file_mtime(
         root.join("one/a"),
         filetime::FileTime::from_unix_time(400, 0),
     )
@@ -2078,7 +2078,8 @@ fn gnu_tar_reports_unused_file_selection_options_on_create_and_update() {
 
 #[test]
 fn gnu_tar_mutation_uses_final_recursion_and_updates_archived_directories() {
-    use filetime::{FileTime, set_file_mtime};
+    use filetime::FileTime;
+    use xc_core::times::set_file_mtime;
     let tmp = tempdir().unwrap();
     let root = tmp.path();
     if !gnu_tar(root) {
@@ -2457,7 +2458,7 @@ fn gnu_tar_plain_archive_mutations_preserve_members_and_records() {
     fs::write(root.join(&long), b"long-name member").unwrap();
     for name in ["a", "b", "c"] {
         fs::write(root.join(name), name).unwrap();
-        filetime::set_file_mtime(root.join(name), filetime::FileTime::from_unix_time(100, 0))
+        xc_core::times::set_file_mtime(root.join(name), filetime::FileTime::from_unix_time(100, 0))
             .unwrap();
     }
     ok(root, "tar", &["-cf", "gnu.tar", "a", &long], None);
@@ -2465,7 +2466,8 @@ fn gnu_tar_plain_archive_mutations_preserve_members_and_records() {
     fs::copy(root.join("gnu.tar"), root.join("original.tar")).unwrap();
     ok(root, XCT, &["-rf", "gnu.tar", "b"], None);
     ok(root, XCT, &["--update", "-f", "gnu.tar", "a"], None);
-    filetime::set_file_mtime(root.join("a"), filetime::FileTime::from_unix_time(200, 0)).unwrap();
+    xc_core::times::set_file_mtime(root.join("a"), filetime::FileTime::from_unix_time(200, 0))
+        .unwrap();
     ok(root, XCT, &["-uf", "gnu.tar", "a"], None);
     ok(root, XCT, &["-Af", "gnu.tar", "appendix.tar"], None);
     ok(root, XCT, &["--delete", "-f", "gnu.tar", "a"], None);
@@ -3989,7 +3991,7 @@ fn gnu_tar_finishes_later_members_after_a_source_shrinks_or_changes() {
                     file.seek(SeekFrom::End(-4096)).unwrap();
                     file.write_all(&[b'z'; 4096]).unwrap();
                 }
-                filetime::set_file_mtime(&input, filetime::FileTime::from_unix_time(100, 0))
+                xc_core::times::set_file_mtime(&input, filetime::FileTime::from_unix_time(100, 0))
                     .unwrap();
                 fs::write(work.join("last"), b"subsequent data").unwrap();
                 let mut command = Command::new(exe);
@@ -4170,7 +4172,7 @@ fn gnu_tar_utc_sets_detailed_output_except_for_label_checks() {
     }
     for (name, seconds, nanos) in [("a", 1, 0), ("b", 60, 1), ("c", 120, 0)] {
         fs::write(root.join(name), name).unwrap();
-        filetime::set_file_mtime(
+        xc_core::times::set_file_mtime(
             root.join(name),
             filetime::FileTime::from_unix_time(seconds, nanos),
         )
@@ -4255,7 +4257,8 @@ fn gnu_tar_environment_and_name_options() {
         );
     }
     fs::write(root.join("a"), b"file contents").unwrap();
-    filetime::set_file_mtime(root.join("a"), filetime::FileTime::from_unix_time(12345, 0)).unwrap();
+    xc_core::times::set_file_mtime(root.join("a"), filetime::FileTime::from_unix_time(12345, 0))
+        .unwrap();
     let posix = ok(root, XCT, &["-cf", "posix.tar", "--posix", "a"], None);
     assert!(posix.stderr.is_empty());
     let old = ok(root, XCT, &["-cf", "v7.tar", "--portability", "a"], None);
@@ -5282,7 +5285,8 @@ fn gnu_tar_owner_and_group_maps_remap_headers() {
         return;
     }
     fs::write(root.join("file"), b"test").unwrap();
-    filetime::set_file_mtime(root.join("file"), filetime::FileTime::from_unix_time(0, 0)).unwrap();
+    xc_core::times::set_file_mtime(root.join("file"), filetime::FileTime::from_unix_time(0, 0))
+        .unwrap();
     let source = fs::metadata(root.join("file")).unwrap();
     let uid = source.uid();
     let gid = source.gid();
@@ -5423,7 +5427,8 @@ fn gnu_tar_owner_and_group_maps_remap_headers() {
 
 #[test]
 fn gnu_tar_account_map_diagnostics_and_ownership_comparison() {
-    use filetime::{FileTime, set_file_mtime};
+    use filetime::FileTime;
+    use xc_core::times::set_file_mtime;
     let tmp = tempdir().unwrap();
     let root = tmp.path();
     if !gnu_tar(root) {
@@ -5524,7 +5529,8 @@ fn gnu_tar_account_map_diagnostics_and_ownership_comparison() {
 
 #[test]
 fn gnu_tar_interactive_prompts_and_selected_members() {
-    use filetime::{FileTime, set_file_mtime};
+    use filetime::FileTime;
+    use xc_core::times::set_file_mtime;
     let dir = tempdir().unwrap();
     let root = dir.path();
     if !gnu_tar(root) {
@@ -5688,7 +5694,7 @@ fn gnu_tar_index_file_routes_reports_not_payload() {
         return;
     }
     fs::write(root.join("file"), b"archive payload\n").unwrap();
-    filetime::set_file_mtime(
+    xc_core::times::set_file_mtime(
         root.join("file"),
         filetime::FileTime::from_unix_time(101, 0),
     )
@@ -5914,7 +5920,7 @@ fn gnu_tar_warning_selectors_and_status() {
     }
 
     fs::write(root.join("file"), b"original").unwrap();
-    filetime::set_file_mtime(
+    xc_core::times::set_file_mtime(
         root.join("file"),
         filetime::FileTime::from_unix_time(100, 0),
     )
@@ -6163,7 +6169,8 @@ fn gnu_tar_incremental_warning_classes() {
 
 #[test]
 fn gnu_tar_remove_files_after_storing_members() {
-    use filetime::{FileTime, set_file_mtime};
+    use filetime::FileTime;
+    use xc_core::times::set_file_mtime;
     let dir = tempdir().unwrap();
     let root = dir.path();
     if !gnu_tar(root) {
@@ -6371,7 +6378,8 @@ fn xct_remove_files_keeps_sources_if_output_fails_or_path_is_replaced() {
 
 #[test]
 fn gnu_tar_date_inputs_and_pax_expansion() {
-    use filetime::{FileTime, set_file_mtime};
+    use filetime::FileTime;
+    use xc_core::times::set_file_mtime;
     let dir = tempdir().unwrap();
     let root = dir.path();
     if !gnu_tar(root) {
@@ -6411,8 +6419,8 @@ fn gnu_tar_date_inputs_and_pax_expansion() {
             "{stamp}"
         );
         assert_eq!(
-            FileTime::from_last_modification_time(&fs::metadata(root.join("gnu/file")).unwrap()),
-            FileTime::from_last_modification_time(&fs::metadata(root.join("xct/file")).unwrap()),
+            xc_core::times::modified(&fs::metadata(root.join("gnu/file")).unwrap()),
+            xc_core::times::modified(&fs::metadata(root.join("xct/file")).unwrap()),
             "{stamp}"
         );
     }
@@ -6439,14 +6447,15 @@ fn gnu_tar_date_inputs_and_pax_expansion() {
     );
     ok(root, "tar", &["-xf", "dated.tar", "-C", "xct"], None);
     assert_eq!(
-        FileTime::from_last_modification_time(&fs::metadata(root.join("xct/file")).unwrap()),
+        xc_core::times::modified(&fs::metadata(root.join("xct/file")).unwrap()),
         FileTime::from_unix_time(86_400, 123_456_000)
     );
 }
 
 #[test]
 fn gnu_tar_newer_filters_members_by_timestamp() {
-    use filetime::{FileTime, set_file_mtime};
+    use filetime::FileTime;
+    use xc_core::times::set_file_mtime;
     let dir = tempdir().unwrap();
     let root = dir.path();
     if !gnu_tar(root) {
@@ -6542,9 +6551,7 @@ fn gnu_tar_newer_filters_members_by_timestamp() {
         None,
     );
     assert_eq!(
-        FileTime::from_last_modification_time(
-            &fs::metadata(root.join("restore/tree/fraction")).unwrap()
-        ),
+        xc_core::times::modified(&fs::metadata(root.join("restore/tree/fraction")).unwrap()),
         FileTime::from_unix_time(100, 0)
     );
     for (tool, archive) in [("tar", "gnu.tar"), (XCT, "xct.tar")] {
@@ -6570,8 +6577,9 @@ fn gnu_tar_newer_filters_members_by_timestamp() {
 
 #[test]
 fn gnu_tar_ownership_modes_and_timestamps() {
-    use filetime::{FileTime, set_file_mtime, set_symlink_file_times};
+    use filetime::FileTime;
     use std::os::unix::fs::PermissionsExt;
+    use xc_core::times::{set_file_mtime, set_symlink_file_times};
     let dir = tempdir().unwrap();
     let root = dir.path();
     if !gnu_tar(root) {
@@ -6606,7 +6614,7 @@ fn gnu_tar_ownership_modes_and_timestamps() {
         for path in ["script", "alias"] {
             let result = fs::symlink_metadata(root.join(destination).join(path)).unwrap();
             assert_eq!((result.uid(), result.gid()), (uid, gid));
-            assert_eq!(FileTime::from_last_modification_time(&result), stamp);
+            assert_eq!(xc_core::times::modified(&result), stamp);
             if path == "script" {
                 assert_eq!(result.mode() & 0o777, 0o751);
             }
@@ -6626,10 +6634,7 @@ fn gnu_tar_ownership_modes_and_timestamps() {
         ],
         None,
     );
-    assert!(
-        FileTime::from_last_modification_time(&fs::metadata(root.join("touch/script")).unwrap())
-            > stamp
-    );
+    assert!(xc_core::times::modified(&fs::metadata(root.join("touch/script")).unwrap()) > stamp);
     assert_ne!(
         fs::metadata(root.join("touch/script")).unwrap().mode() & 0o100,
         0
@@ -6662,7 +6667,7 @@ fn gnu_tar_ownership_modes_and_timestamps() {
         Some(&exported.stdout),
     );
     assert_eq!(
-        FileTime::from_last_modification_time(&fs::metadata(root.join("negative/script")).unwrap()),
+        xc_core::times::modified(&fs::metadata(root.join("negative/script")).unwrap()),
         FileTime::from_unix_time(-1, 750_000_000)
     );
     let opts = ["--full-time", "-tvf", "-"];
@@ -6692,9 +6697,7 @@ fn gnu_tar_ownership_modes_and_timestamps() {
         fs::create_dir(root.join(&dest)).unwrap();
         ok(root, "tar", &["-xf", archive, "-C", &dest], None);
         assert_eq!(
-            FileTime::from_last_modification_time(
-                &fs::metadata(root.join(dest).join("script")).unwrap()
-            ),
+            xc_core::times::modified(&fs::metadata(root.join(dest).join("script")).unwrap()),
             expected
         );
     }
@@ -6709,7 +6712,8 @@ fn gnu_tar_ownership_modes_and_timestamps() {
 
 #[test]
 fn gnu_tar_preserves_source_atime_on_create_append_compare_and_verify() {
-    use filetime::{FileTime, set_file_times};
+    use filetime::FileTime;
+    use xc_core::times::set_file_times;
 
     let tmp = tempdir().unwrap();
     let root = tmp.path();
@@ -6796,10 +6800,10 @@ fn gnu_tar_preserves_source_atime_on_create_append_compare_and_verify() {
                     .map(|(after, before)| {
                         after.map(|after| {
                             (
-                                FileTime::from_last_access_time(&after)
-                                    == FileTime::from_last_access_time(&before),
-                                FileTime::from_last_modification_time(&after)
-                                    == FileTime::from_last_modification_time(&before),
+                                xc_core::times::accessed(&after)
+                                    == xc_core::times::accessed(&before),
+                                xc_core::times::modified(&after)
+                                    == xc_core::times::modified(&before),
                                 (after.ctime(), after.ctime_nsec())
                                     == (before.ctime(), before.ctime_nsec()),
                             )
@@ -6852,7 +6856,7 @@ fn gnu_tar_preserves_source_atime_on_create_append_compare_and_verify() {
             None,
         );
         assert_eq!(
-            FileTime::from_last_access_time(&fs::metadata(&tag).unwrap()),
+            xc_core::times::accessed(&fs::metadata(&tag).unwrap()),
             accessed
         );
         assert!(
@@ -7926,7 +7930,7 @@ fn gnu_tar_checkpoints_continue_across_archive_mutation_and_verify() {
         ("c", b"new".as_slice()),
     ] {
         fs::write(root.join(name), bytes).unwrap();
-        filetime::set_file_mtime(root.join(name), filetime::FileTime::from_unix_time(100, 0))
+        xc_core::times::set_file_mtime(root.join(name), filetime::FileTime::from_unix_time(100, 0))
             .unwrap();
     }
     ok(root, "tar", &["-cf", "seed", "-b4", "a", "b"], None);
@@ -9880,7 +9884,8 @@ fn xct_reads_long_link_metadata_split_between_volumes() {
 
 #[test]
 fn gnu_tar_multi_volume_mutations_match_reports_and_preserve_earlier_media() {
-    use filetime::{FileTime, set_file_mtime};
+    use filetime::FileTime;
+    use xc_core::times::set_file_mtime;
 
     let tmp = tempdir().unwrap();
     let root = tmp.path();
@@ -9991,7 +9996,8 @@ fn gnu_tar_multi_volume_mutations_match_reports_and_preserve_earlier_media() {
 
 #[test]
 fn gnu_tar_multi_volume_edits_start_at_the_final_continuation() {
-    use filetime::{FileTime, set_file_mtime};
+    use filetime::FileTime;
+    use xc_core::times::set_file_mtime;
 
     let tmp = tempdir().unwrap();
     let root = tmp.path();
@@ -10287,7 +10293,8 @@ fn xct_multi_volume_catenate_tracks_payload_when_appended_member_rolls_over() {
 
 #[test]
 fn gnu_tar_interactive_append_and_update_interleave_member_and_media_prompts() {
-    use filetime::{FileTime, set_file_mtime};
+    use filetime::FileTime;
+    use xc_core::times::set_file_mtime;
 
     let tmp = tempdir().unwrap();
     let root = tmp.path();
@@ -10338,7 +10345,8 @@ fn gnu_tar_interactive_append_and_update_interleave_member_and_media_prompts() {
 
 #[test]
 fn xct_interactive_volume_edit_decline_keeps_existing_media_and_checks_future_inputs() {
-    use filetime::{FileTime, set_file_mtime};
+    use filetime::FileTime;
+    use xc_core::times::set_file_mtime;
 
     let tmp = tempdir().unwrap();
     let root = tmp.path();
@@ -10356,7 +10364,7 @@ fn xct_interactive_volume_edit_decline_keeps_existing_media_and_checks_future_in
     assert!(result.stderr.is_empty());
     assert_eq!(fs::read(root.join("part")).unwrap(), old);
     assert_eq!(
-        FileTime::from_last_modification_time(&fs::metadata(root.join("part")).unwrap()),
+        xc_core::times::modified(&fs::metadata(root.join("part")).unwrap()),
         stamp
     );
 
@@ -10410,7 +10418,8 @@ fn xct_interactive_volume_edit_decline_keeps_existing_media_and_checks_future_in
 
 #[test]
 fn gnu_tar_interactive_update_honors_subsecond_pax_mtimes() {
-    use filetime::{FileTime, set_file_mtime};
+    use filetime::FileTime;
+    use xc_core::times::set_file_mtime;
 
     let tmp = tempdir().unwrap();
     let root = tmp.path();
@@ -11149,7 +11158,8 @@ fn volume_writer_does_not_reopen_an_input_or_an_earlier_output() {
 
 #[test]
 fn gnu_tar_pax_header_templates_and_reproducible_output() {
-    use filetime::{FileTime, set_file_mtime};
+    use filetime::FileTime;
+    use xc_core::times::set_file_mtime;
     let tmp = tempdir().unwrap();
     let root = tmp.path();
     if !gnu_tar(root) {
@@ -11240,7 +11250,8 @@ fn gnu_tar_pax_header_templates_and_reproducible_output() {
 
 #[test]
 fn gnu_tar_pax_read_defaults_per_file_overrides_and_deletion() {
-    use filetime::{FileTime, set_file_mtime};
+    use filetime::FileTime;
+    use xc_core::times::set_file_mtime;
     let tmp = tempdir().unwrap();
     let root = tmp.path();
     if !gnu_tar(root) {
@@ -11299,7 +11310,7 @@ fn gnu_tar_pax_read_defaults_per_file_overrides_and_deletion() {
         let renamed = root.join(dir).join("renamed");
         assert_eq!(fs::read(&renamed).unwrap(), b"first byte stream");
         assert_eq!(
-            FileTime::from_last_modification_time(&fs::metadata(&renamed).unwrap()),
+            xc_core::times::modified(&fs::metadata(&renamed).unwrap()),
             FileTime::from_unix_time(100, 123_456_789),
         );
     }
@@ -11525,7 +11536,8 @@ fn gnu_tar_global_pax_records_survive_append_and_are_dropped_by_delete() {
         )
         .stdout,
     );
-    filetime::set_file_mtime(root.join("one"), filetime::FileTime::from_unix_time(100, 0)).unwrap();
+    xc_core::times::set_file_mtime(root.join("one"), filetime::FileTime::from_unix_time(100, 0))
+        .unwrap();
     for (exe, file) in [("tar", "ref-update.tar"), (XCT, "local-update.tar")] {
         ok(
             root,
@@ -11538,8 +11550,11 @@ fn gnu_tar_global_pax_records_survive_append_and_are_dropped_by_delete() {
             ],
             None,
         );
-        filetime::set_file_mtime(root.join("one"), filetime::FileTime::from_unix_time(200, 0))
-            .unwrap();
+        xc_core::times::set_file_mtime(
+            root.join("one"),
+            filetime::FileTime::from_unix_time(200, 0),
+        )
+        .unwrap();
         ok(root, exe, &["-uf", file, "one"], None);
         assert_eq!(ok(root, XCT, &["-tf", file], None).stdout, b"one\n");
     }
@@ -12571,7 +12586,8 @@ else:
 
 #[test]
 fn gnu_tar_remote_mutations_exchange_seekable_archives() {
-    use filetime::{FileTime, set_file_mtime};
+    use filetime::FileTime;
+    use xc_core::times::set_file_mtime;
 
     let tmp = tempdir().unwrap();
     let root = tmp.path();
@@ -13200,7 +13216,7 @@ fn linux_tape_mutation_backspaces_actual_records() {
     assert_eq!(fs::read(&medium).unwrap(), original);
 
     fs::write(root.join("second"), b"newer").unwrap();
-    filetime::set_file_mtime(
+    xc_core::times::set_file_mtime(
         root.join("second"),
         filetime::FileTime::from_unix_time(2_000_000_000, 0),
     )
@@ -14771,13 +14787,13 @@ fn gnu_tar_restore_conflicts_continue_with_later_members() {
             for (name, bytes, time) in [("f", b"local", 100), ("old", b"older", 50)] {
                 let path = out.join(name);
                 fs::write(&path, bytes).unwrap();
-                filetime::set_file_mtime(&path, filetime::FileTime::from_unix_time(time, 0))
+                xc_core::times::set_file_mtime(&path, filetime::FileTime::from_unix_time(time, 0))
                     .unwrap();
             }
             let directory = out.join("d");
             fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
             fs::write(directory.join("local"), b"preserve").unwrap();
-            filetime::set_file_mtime(&directory, filetime::FileTime::from_unix_time(150, 0))
+            xc_core::times::set_file_mtime(&directory, filetime::FileTime::from_unix_time(150, 0))
                 .unwrap();
 
             let args = ["-xf", "../archive.tar"]
@@ -14845,7 +14861,7 @@ fn xct_no_overwrite_dir_leaves_existing_attributes_in_place() {
     fs::create_dir(root.join("existing")).unwrap();
     let directory = root.join("existing");
     fs::set_permissions(&directory, fs::Permissions::from_mode(0o500)).unwrap();
-    filetime::set_file_mtime(&directory, filetime::FileTime::from_unix_time(150, 0)).unwrap();
+    xc_core::times::set_file_mtime(&directory, filetime::FileTime::from_unix_time(150, 0)).unwrap();
 
     ok(
         root,

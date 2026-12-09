@@ -46,6 +46,8 @@ pub mod progress;
 pub mod questions;
 #[doc(hidden)]
 pub mod tarball;
+#[doc(hidden)]
+pub mod times;
 pub mod worker;
 
 pub use error::{Error, ErrorKind, ErrorReport, Result};

@@ -3,7 +3,6 @@
 //! requests for its current children, in directory sort order.
 use super::{Action, Operand, Options, Pattern, names, source_diagnostic, transform};
 use anyhow::Result;
-use filetime::FileTime;
 use std::borrow::Cow;
 use std::fs;
 use std::io;
@@ -164,7 +163,7 @@ pub(super) fn plan<'a>(
                 .into_iter()
                 .map(|(name, _)| derived(path.join(name)))
                 .collect::<Result<Vec<_>>>()?
-        } else if FileTime::from_last_modification_time(&metadata) > member.update_cutoff {
+        } else if xc_core::times::modified(&metadata) > member.update_cutoff {
             if matched.wildcard {
                 let name = derived(path)?;
                 pending.push(name);

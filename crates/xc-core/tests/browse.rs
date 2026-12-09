@@ -317,7 +317,7 @@ fn seven_zip_entries_carry_what_libarchive_reports() {
     let source = dir.path().join("src");
     fs::create_dir_all(source.join("sub")).unwrap();
     fs::write(source.join("sub/a.txt"), "seven").unwrap();
-    filetime::set_file_mtime(
+    xc_core::times::set_file_mtime(
         source.join("sub/a.txt"),
         filetime::FileTime::from_unix_time(1_234_567_890, 0),
     )
@@ -605,7 +605,7 @@ fn the_cache_returns_the_same_index_until_the_archive_changes() {
 
     // Any change to the archive's size or time sends the next open back
     // to the archive.
-    filetime::set_file_mtime(&path, filetime::FileTime::from_unix_time(1, 0)).unwrap();
+    xc_core::times::set_file_mtime(&path, filetime::FileTime::from_unix_time(1, 0)).unwrap();
     let third = ArchiveIndex::open_with(&path, &options).unwrap();
     assert!(!third.is_cached());
     assert!(

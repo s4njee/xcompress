@@ -541,7 +541,7 @@ impl Snapshot {
                     state: FileState {
                         kind,
                         size: meta.len(),
-                        modified: Some(FileTime::from_last_modification_time(&meta).into()),
+                        modified: Some(crate::times::modified(&meta).into()),
                     },
                     identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
                 }))

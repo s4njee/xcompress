@@ -1,6 +1,5 @@
 //! Source access-time handling without reopening an inode by name to restore it.
 
-use filetime::FileTime;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -122,7 +121,7 @@ fn inode(meta: &Metadata) -> Inode {
 
 fn replace(file: &File, source: &Metadata) -> io::Result<()> {
     // Pass None for mtime so that a concurrent writer's mtime is not reset.
-    filetime::set_file_handle_times(file, Some(FileTime::from_last_access_time(source)), None)
+    crate::times::set_file_handle_times(file, Some(crate::times::accessed(source)), None)
 }
 
 /// Read directory entries from the descriptor opened with the requested

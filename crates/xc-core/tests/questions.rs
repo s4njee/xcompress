@@ -129,8 +129,9 @@ fn every_resolution_does_what_it_says() {
         fx.existing(name, &format!("old {name}"));
     }
     // `e` is older than the archive's copy, `f` newer.
-    filetime::set_file_mtime(fx.out.join("e"), FileTime::from_unix_time(1000, 0)).unwrap();
-    filetime::set_file_mtime(fx.out.join("f"), FileTime::from_unix_time(4_000_000_000, 0)).unwrap();
+    xc_core::times::set_file_mtime(fx.out.join("e"), FileTime::from_unix_time(1000, 0)).unwrap();
+    xc_core::times::set_file_mtime(fx.out.join("f"), FileTime::from_unix_time(4_000_000_000, 0))
+        .unwrap();
 
     let (result, questions) = answering(fx.request(OnConflict::Ask), Options::default(), |_, q| {
         let QuestionKind::Conflict(conflict) = &q.kind else {
@@ -350,7 +351,7 @@ fn policies_settle_conflicts_without_asking() {
     ] {
         let fx = fixture(&[("a", "new a")]);
         let existing = fx.existing("a", "old a");
-        filetime::set_file_mtime(&existing, FileTime::from_unix_time(1000, 0)).unwrap();
+        xc_core::times::set_file_mtime(&existing, FileTime::from_unix_time(1000, 0)).unwrap();
         let (result, questions) = answering(fx.request(policy), Options::default(), |_, q| {
             panic!("{policy:?} asked {q:?}")
         });

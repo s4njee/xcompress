@@ -985,7 +985,7 @@ pub fn rar_create(
                 source.check_file(&input)?;
                 bytes = bytes.checked_add(count).context("input size overflow")?;
                 output.set_permissions(fs::Permissions::from_mode(source.entry.mode & 0o777))?;
-                filetime::set_file_handle_times(&output, None, source.entry.mtime)?;
+                crate::times::set_file_handle_times(&output, None, source.entry.mtime)?;
             }
             Kind::Symlink(_) => fail!(
                 ErrorKind::UnsupportedFormat,
@@ -1000,7 +1000,7 @@ pub fn rar_create(
     }
     for (path, source) in directories.into_iter().rev() {
         if let Some(mtime) = source.entry.mtime {
-            filetime::set_file_mtime(&path, mtime)?;
+            crate::times::set_file_mtime(&path, mtime)?;
         }
     }
     progress.phase(crate::progress::Phase::CompressingWithRar);

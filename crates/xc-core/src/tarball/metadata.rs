@@ -355,7 +355,7 @@ impl AccountRange {
 
 impl CreateMetadata {
     pub(super) fn effective_time(&self, source: &Source) -> FileTime {
-        let original = FileTime::from_last_modification_time(&source.metadata);
+        let original = crate::times::modified(&source.metadata);
         self.time
             .filter(|&time| !self.clamp || time < original)
             .unwrap_or(original)
@@ -454,7 +454,7 @@ impl CreateMetadata {
             }
             fields.push((
                 b"atime".to_vec(),
-                pax_time(FileTime::from_last_access_time(&source.metadata)),
+                pax_time(crate::times::accessed(&source.metadata)),
             ));
             fields.push((
                 b"ctime".to_vec(),

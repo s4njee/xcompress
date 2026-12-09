@@ -98,7 +98,7 @@ impl Directory {
     fn from_source(source: &Source) -> Self {
         Self {
             network: is_network(&source.disk),
-            mtime: FileTime::from_last_modification_time(&source.metadata),
+            mtime: xc_core::times::modified(&source.metadata),
             device: source.metadata.dev(),
             inode: source.metadata.ino(),
             children: None,
@@ -613,7 +613,7 @@ impl Run {
 
     fn recent(&self, source: &Source) -> bool {
         self.old.time.is_none_or(|time| {
-            FileTime::from_last_modification_time(&source.metadata) >= time
+            xc_core::times::modified(&source.metadata) >= time
                 || FileTime::from_unix_time(
                     source.metadata.ctime(),
                     source.metadata.ctime_nsec() as u32,

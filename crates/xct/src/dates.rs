@@ -51,7 +51,7 @@ pub(super) struct Threshold {
 
 impl Threshold {
     pub fn retains(self, metadata: &Metadata) -> bool {
-        FileTime::from_last_modification_time(metadata) >= self.time
+        xc_core::times::modified(metadata) >= self.time
             || (self.ctime
                 && FileTime::from_unix_time(metadata.ctime(), metadata.ctime_nsec() as u32)
                     >= self.time)
@@ -88,7 +88,7 @@ impl Report {
                     ),
                 )
             })?;
-            return Ok(Some(FileTime::from_last_modification_time(&meta)));
+            return Ok(Some(xc_core::times::modified(&meta)));
         }
         let stamp = arg
             .as_bytes()
