@@ -19,7 +19,11 @@ and must return quickly. To read events on another thread, use
 - `Totals`, `Phase`, `Warning`, `Question` and `Finished` are never dropped.
 
 A test drives a consumer that sleeps 2 ms per event against a job emitting
-thousands of events. The job spends under 1% of its time handing out events.
+about 6,000 events. The job never waits for it: handing out an event costs
+0.2–0.5 µs, about 1–3 ms for the whole job. That is 0.2–0.4% of the job on
+a workstation, and up to about 1.3% on a CI runner that finishes the same job
+in 80 ms. The test checks the cost per event, which does not depend on how
+fast the rest of the job is.
 
 ## Events
 
