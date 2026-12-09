@@ -64,7 +64,7 @@ impl Drop for Block {
     }
 }
 
-pub(crate) struct Writer<W> {
+pub struct Writer<W> {
     output: W,
     block: Block,
     block_size: usize,
